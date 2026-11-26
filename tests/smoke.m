@@ -1,0 +1,240 @@
+#import <AppKit/AppKit.h>
+#import <GNUstepGUI/GSDisplayServer.h>
+#import <GNUstepGUI/GSTheme.h>
+#import "GTK4AdwaitaMenu.h"
+#import "GTK4AdwaitaWindow.h"
+#include <adwaita.h>
+#include <gdk/wayland/gdkwayland.h>
+
+@interface SmokeTarget : NSObject <NSToolbarDelegate>
+@property(nonatomic, assign) BOOL selected;
+- (void)select:(id)sender;
+@end
+
+@implementation SmokeTarget
+- (void)select:(id)sender { self.selected = YES; }
+- (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar
+{
+  return @[@"Open Project", @"Build Target",
+           @"Build Diagnostics", @"Inspect Resources"];
+}
+- (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar
+{
+  return [self toolbarDefaultItemIdentifiers:toolbar];
+}
+- (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSString *)identifier
+ willBeInsertedIntoToolbar:(BOOL)willInsert
+{
+  NSToolbarItem *item = [[[NSToolbarItem alloc] initWithItemIdentifier:identifier] autorelease];
+  [item setLabel:identifier];
+  [item setTarget:self];
+  [item setAction:@selector(select:)];
+  return item;
+}
+@end
+
+static void pumpEvents(void)
+{
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                          beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+}
+
+static GtkButton *findButton(GtkWidget *widget, const char *label)
+{
+  if (GTK_IS_BUTTON(widget) && g_strcmp0(gtk_button_get_label(GTK_BUTTON(widget)), label) == 0)
+    return GTK_BUTTON(widget);
+  for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+       child = gtk_widget_get_next_sibling(child)) {
+    GtkButton *button = findButton(child, label);
+    if (button) return button;
+  }
+  return NULL;
+}
+
+static gboolean discardChanges(gpointer data)
+{
+  AdwDialog *visible = adw_window_get_visible_dialog(ADW_WINDOW(data));
+  if (!visible) return G_SOURCE_CONTINUE;
+  NSCAssert(ADW_IS_ALERT_DIALOG(visible), @"save confirmation uses Libadwaita");
+  GtkButton *discard = findButton(GTK_WIDGET(visible), "Discard");
+  NSCAssert(discard != NULL, @"save confirmation includes the discard response");
+  g_signal_emit_by_name(discard, "clicked");
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean dismissAlert(gpointer data)
+{
+  AdwDialog *visible = adw_window_get_visible_dialog(ADW_WINDOW(data));
+  if (!visible) return G_SOURCE_CONTINUE;
+  NSCAssert(ADW_IS_ALERT_DIALOG(visible), @"general alerts use Libadwaita");
+  adw_dialog_close(visible);
+  return G_SOURCE_REMOVE;
+}
+
+static void checkMenuLayout(NSWindow *window, GTK4AdwaitaWindowDecorationView *decoration)
+{
+  NSMenuView *menuView = nil;
+  for (NSView *child in decoration.subviews)
+    if ([child isKindOfClass:[NSMenuView class]]) {
+      menuView = (NSMenuView *)child;
+      break;
+    }
+  NSCAssert(menuView != nil && NSHeight(menuView.frame) > 0, @"AppKit attached the menubar");
+  graphene_rect_t body;
+  NSCAssert(gtk_widget_compute_bounds(decoration->_nativeContent, decoration->_host, &body),
+            @"GTK allocated a content area");
+  CGFloat scale = [window userSpaceScaleFactor] / gtk_widget_get_scale_factor(decoration->_host);
+  CGFloat menuTop = (NSMaxY(decoration.bounds) - NSMaxY(menuView.frame)) * scale;
+  NSCAssert(fabs(menuTop - body.origin.y) < 1,
+            @"Menu starts at GTK content edge (AppKit %.1f, GTK %.1f)", menuTop, body.origin.y);
+  NSCAssert(fabs(NSMaxY([(NSView *)[window contentView] frame]) - NSMinY(menuView.frame)) < 1,
+            @"AppKit content starts below the menu without a gap or overlap");
+}
+
+static void checkToolbarOverflow(NSWindow *window, GTK4AdwaitaWindowDecorationView *decoration,
+                                 SmokeTarget *target)
+{
+  NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"SmokeToolbar"];
+  [toolbar setDelegate:target];
+  [window setToolbar:toolbar];
+  [toolbar release];
+
+  const int widths[] = {950, 310, 950};
+  for (NSUInteger index = 0; index < sizeof(widths) / sizeof(widths[0]); index++) {
+    BOOL overflow = index == 1;
+    [window setContentSize:NSMakeSize(widths[index], 280)];
+    for (int i = 0; i < 140; i++) {
+      pumpEvents();
+      if (decoration->_toolbarOverflow && gtk_widget_get_width(decoration->_host) == widths[index]
+          && gtk_widget_get_visible(decoration->_toolbarOverflow) == overflow) break;
+    }
+    NSCAssert(decoration->_toolbarOverflow && gtk_widget_get_width(decoration->_host) == widths[index],
+              @"GTK toolbar was allocated at the requested width");
+    GtkWidget *viewport = gtk_widget_get_ancestor(decoration->_nativeToolbarItems, GTK_TYPE_SCROLLED_WINDOW);
+    int natural;
+    gtk_widget_measure(decoration->_nativeToolbarItems, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &natural, NULL, NULL);
+    NSCAssert(gtk_widget_get_visible(decoration->_toolbarOverflow) == overflow,
+              @"At width %d, overflow was %d (requested %d, allocated %d, desired %d)",
+              widths[index], gtk_widget_get_visible(decoration->_toolbarOverflow), overflow,
+              gtk_widget_get_width(viewport), natural);
+    if (!overflow)
+      NSCAssert(natural > 0 && gtk_widget_get_width(viewport) >= natural, @"All toolbar buttons fit inline");
+  }
+  [window setToolbar:nil];
+}
+
+int main(void)
+{
+  @autoreleasepool {
+    NSCAssert(getenv("DISPLAY") == NULL, @"run with X11 disabled");
+    GSTheme *theme = [GSTheme theme];
+    NSCAssert([[theme name] isEqualToString:@"GTK4Adwaita"], @"Wayland provider was linked");
+    [theme activate];
+    [NSApplication sharedApplication];
+    NSCAssert([GSCurrentServer() isKindOfClass:NSClassFromString(@"WaylandServer")],
+              @"GNUstep connected to Wayland");
+    NSCAssert(GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()), @"GTK connected to Wayland");
+    AdwStyleManager *appearance = adw_style_manager_get_default();
+    BOOL dark = g_getenv("GTK4_ADWAITA_SMOKE_DARK") != NULL;
+    adw_style_manager_set_color_scheme(appearance,
+      dark ? ADW_COLOR_SCHEME_FORCE_DARK : ADW_COLOR_SCHEME_FORCE_LIGHT);
+    NSCAssert(adw_style_manager_get_dark(appearance) == dark, @"Libadwaita applies the requested appearance");
+
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(10, 10, 360, 200)
+      styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask
+      backing:NSBackingStoreBuffered defer:NO];
+    [window setReleasedWhenClosed:NO];
+    [window setTitle:@"GTK4Adwaita smoke test"];
+    NSButton *button = [[NSButton alloc] initWithFrame:NSMakeRect(20, 20, 120, 32)];
+    [button setTitle:@"Native control"];
+    [[window contentView] addSubview:button];
+    NSMenu *menubar = [[NSMenu alloc] initWithTitle:@"Menubar"];
+    [menubar addItemWithTitle:@"File" action:NULL keyEquivalent:@""];
+    [window setMenu:menubar];
+    [menubar release];
+    GTK4AdwaitaWindowDecorationView *decoration = (id)[[window contentView] superview];
+    NSCAssert([decoration isKindOfClass:[GTK4AdwaitaWindowDecorationView class]],
+              @"the window uses the GTK decoration");
+    // The first GTK allocation can differ from the AppKit titlebar estimate.
+    gtk_widget_set_size_request(decoration->_header, -1, 84);
+    [window makeKeyAndOrderFront:nil];
+
+    GtkWindow *host = GTK4AdwaitaHostForWindow(window);
+    NSCAssert(ADW_IS_WINDOW(host), @"AppKit window has a Libadwaita host");
+    NSCAssert(ADW_IS_TOOLBAR_VIEW(adw_window_get_content(ADW_WINDOW(host))),
+              @"Libadwaita owns the toolbar and content layout");
+    for (int i = 0; i < 100 && (!gtk_widget_get_mapped(GTK_WIDGET(host))
+         || gtk_widget_get_width(GTK_WIDGET(host)) < 1); i++) pumpEvents();
+    NSCAssert(gtk_widget_get_mapped(GTK_WIDGET(host)), @"GTK host is mapped");
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(host));
+    NSCAssert(gdk_wayland_surface_get_wl_surface(surface) != NULL, @"host owns a Wayland surface");
+    NSCAssert(GTK4AdwaitaWidgetForView(button) != NULL, @"native GTK control is hosted");
+    checkMenuLayout(window, decoration);
+
+    // Restoring a document can replace the AppKit content geometry while the
+    // visible Wayland window and its header keep their existing allocation.
+    NSView *content = [window contentView];
+    NSRect windowFrame = window.frame;
+    NSRect contentFrame = content.frame;
+    [content setFrameSize:NSMakeSize(NSWidth(contentFrame), NSHeight(contentFrame) + [theme menuHeightForWindow:window])];
+    [decoration synchronizeNativeWindow:nil];
+    NSCAssert(NSEqualRects(window.frame, windowFrame), @"the menu relayout did not resize the window");
+    checkMenuLayout(window, decoration);
+
+    const int widths[] = {430, 310};
+    for (NSUInteger resize = 0; resize < sizeof(widths) / sizeof(widths[0]); resize++) {
+      int width = widths[resize];
+      [window setContentSize:NSMakeSize(width, 240)];
+      for (int i = 0; i < 100 && gtk_widget_get_width(GTK_WIDGET(host)) != width; i++) pumpEvents();
+      NSCAssert(gtk_widget_get_width(GTK_WIDGET(host)) == width,
+                @"GTK width %d follows AppKit request %d (frame %@)",
+                gtk_widget_get_width(GTK_WIDGET(host)), width, NSStringFromRect([window frame]));
+    }
+
+    gtk_widget_set_size_request(decoration->_header, -1, -1);
+    for (int i = 0; i < 100 && gtk_widget_get_height(decoration->_header) >= 84; i++) pumpEvents();
+    pumpEvents();
+    checkMenuLayout(window, decoration);
+
+    SmokeTarget *target = [SmokeTarget new];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Smoke menu"];
+    id<NSMenuItem> item = [menu addItemWithTitle:@"Select" action:@selector(select:) keyEquivalent:@""];
+    [item setTarget:target];
+    GtkWidget *anchor = GTK4AdwaitaWindowContent(host);
+    NSRect anchorRect = [window convertRectToScreen:NSMakeRect(32, 72, 20, 15)];
+    NSCAssert(GTK4ShowNativeMenu(menu, anchorRect, window), @"native popover opened");
+    GtkWidget *popover = gtk_widget_get_last_child(anchor);
+    NSCAssert(GTK_IS_POPOVER_MENU(popover), @"popup is attached to the GTK host");
+    NSCAssert(gtk_widget_activate_action(popover, "native.item0", NULL), @"GTK dispatched the menu action");
+    for (int i = 0; i < 100 && !target.selected; i++) pumpEvents();
+    NSCAssert(target.selected, @"menu selection reached the AppKit target");
+
+    NSInteger choice = 0;
+    NSArray *saveButtons = @[@"Save", @"Cancel", @"Discard"];
+    g_timeout_add(10, discardChanges, host);
+    NSCAssert([theme runNativeDocumentSaveAlertWithTitle:@"Save Changes?" message:@"Smoke test"
+               buttons:saveButtons result:&choice],
+              @"Libadwaita handles the document save alert");
+    NSCAssert(choice == NSAlertOtherReturn, @"Discard reached AppKit with the original response code");
+
+    NSArray *alertButtons = @[@"Continue", @"Cancel"];
+    g_timeout_add(10, dismissAlert, host);
+    NSCAssert([theme runNativeAlertWithTitle:@"Continue?" message:@"Smoke test"
+               buttons:alertButtons defaultButton:0 cancelButton:1 result:&choice],
+              @"Libadwaita handles general alerts");
+    NSCAssert(choice == 1, @"Closing the alert selected the AppKit cancel response");
+
+    checkToolbarOverflow(window, decoration, target);
+
+    [window orderOut:nil];
+    NSCAssert(!gtk_widget_get_mapped(GTK_WIDGET(host)), @"the GTK host follows orderOut");
+    [window close];
+    [menu release];
+    [target release];
+    [button release];
+    [window release];
+    NSLog(@"GTK4Adwaita smoke test passed");
+  }
+  return 0;
+}

@@ -1,0 +1,937 @@
+#import <AppKit/AppKit.h>
+#import <GNUstepGUI/GSDisplayServer.h>
+#import "GTK4AdwaitaWindow.h"
+#import "GTK4AdwaitaImages.h"
+#import "GTK4AdwaitaMenu.h"
+#import "GTK4AdwaitaTable.h"
+#import "GTK4AdwaitaControls.h"
+#import "GTK4AdwaitaClip.h"
+#import "GTK4AdwaitaCustomView.h"
+#import <GNUstepGUI/GSToolbarView.h>
+
+// Keep the AppKit view attached for toolbar ownership and validation.
+@interface GSWindowDecorationView (GTK4AdwaitaToolbarPrivate)
+- (void)addToolbarView:(GSToolbarView *)view;
+- (void)removeToolbarView:(GSToolbarView *)view;
+- (void)adjustToolbarView:(GSToolbarView *)view;
+@end
+@interface NSToolbar (GTK4AdwaitaPrivate)
+- (GSToolbarView *)_toolbarView;
+@end
+@interface GSToolbarView (GTK4AdwaitaPrivate)
+- (CGFloat)_heightFromLayout;
+@end
+#include <adwaita.h>
+#include <gdk/wayland/gdkwayland.h>
+#include <math.h>
+
+BOOL GTK4AdwaitaWindowsAvailable(void)
+{
+  if (g_strcmp0(g_getenv("GTK_CSD"), "0") == 0) return NO;
+  if (g_getenv("GTK4_NATIVE_WINDOWS") && !strcmp(g_getenv("GTK4_NATIVE_WINDOWS"), "0")) return NO;
+  if (![GSCurrentServer() isKindOfClass:NSClassFromString(@"WaylandServer")]
+      || !GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())) return NO;
+  return YES;
+}
+int GTK4AdwaitaDisplayScale(void)
+{
+  GdkDisplay *display = gdk_display_get_default();
+  if (!display) return 1;
+  GListModel *monitors = gdk_display_get_monitors(display);
+  GdkMonitor *monitor = g_list_model_get_item(monitors, 0);
+  int scale = monitor ? gdk_monitor_get_scale_factor(monitor) : 1;
+  if (monitor) g_object_unref(monitor);
+  return MAX(1, scale);
+}
+GtkWindow *GTK4AdwaitaHostForWindow(NSWindow *window)
+{
+  NSView *view = [window contentView];
+  while ([view superview]) view = [view superview];
+  if ([view isKindOfClass:[GTK4AdwaitaWindowDecorationView class]])
+    return GTK_WINDOW(((GTK4AdwaitaWindowDecorationView *)view)->_host);
+  return NULL;
+}
+GtkWidget *GTK4AdwaitaWindowContent(GtkWindow *host)
+{
+  AdwToolbarView *toolbar = ADW_TOOLBAR_VIEW(adw_window_get_content(ADW_WINDOW(host)));
+  return adw_toolbar_view_get_content(toolbar);
+}
+GtkWidget *GTK4AdwaitaWidgetForView(NSView *source)
+{
+  NSView *view=source.window.contentView;
+  while(view.superview) view=view.superview;
+  if([view isKindOfClass:[GTK4AdwaitaWindowDecorationView class]])
+    {
+      GtkWidget *widget=[((GTK4AdwaitaWindowDecorationView *)view)->_nativeControls widgetForView:source];
+      GtkWidget *scroller=widget?g_object_get_data(G_OBJECT(widget),"appkit-scroll-widget"):NULL;
+      return scroller?:widget;
+    }
+  return NULL;
+}
+static CGFloat nativeTitleHeight(void)
+{
+  static CGFloat height;
+  if (!height) {
+    GtkWidget *host = adw_window_new();
+    g_object_ref_sink(host);
+    GtkWidget *bar = adw_header_bar_new();
+    AdwToolbarView *toolbar = ADW_TOOLBAR_VIEW(adw_toolbar_view_new());
+    adw_toolbar_view_add_top_bar(toolbar, bar);
+    adw_window_set_content(ADW_WINDOW(host), GTK_WIDGET(toolbar));
+    gtk_widget_realize(host);
+    int minimum, natural;
+    gtk_widget_measure(bar, GTK_ORIENTATION_VERTICAL, -1, &minimum, &natural, NULL, NULL);
+    height = MAX(1, natural);
+    gtk_window_destroy(GTK_WINDOW(host));
+    g_object_unref(host);
+  }
+  return height;
+}
+static BOOL hostedStyle(NSUInteger style)
+{
+  return (style & NSTitledWindowMask) && !(style & (NSIconWindowMask | NSMiniWindowMask));
+}
+static gboolean hostClose(GtkWindow *host, gpointer data)
+{
+  GTK4AdwaitaWindowDecorationView *view = [(id)data retain];
+  NSWindow *owner = [view window];
+  if (![NSApp modalWindow] || [NSApp modalWindow] == owner || [owner worksWhenModal])
+    [owner performClose:nil];
+  [view release];
+  return TRUE; // AppKit decides whether an edited document may close.
+}
+static BOOL nativeContentContainsWidget(GTK4AdwaitaWindowDecorationView *view,GtkWidget *widget)
+{
+  if(!widget) return NO;
+  if(view->_nativeContent && gtk_widget_is_ancestor(widget,view->_nativeContent)) return YES;
+  for(GtkWidget *ancestor=widget;ancestor;ancestor=gtk_widget_get_parent(ancestor))
+    if(g_object_get_data(G_OBJECT(ancestor),"appkit-native-scene")) return YES;
+  return NO;
+}
+static BOOL nativeToolbarHasFocus(GTK4AdwaitaWindowDecorationView *view)
+{
+  GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(view->_host));
+  return focus && ((view->_nativeToolbar && gtk_widget_is_ancestor(focus, view->_nativeToolbar))
+    || (view->_nativeToolbarSearch && gtk_widget_is_ancestor(focus, view->_nativeToolbarSearch))
+    || focus==view->_appKitContent
+    || nativeContentContainsWidget(view,focus));
+}
+static void toolbarItemReleased(gpointer item) { [(id)item release]; }
+static void toolbarClicked(GtkButton *button, gpointer data)
+{
+  NSToolbarItem *item = [(id)data retain];
+  NSControl *control = (id)[item view];
+  if ([control isKindOfClass:[NSButton class]]) {
+    NSMenu *menu = [control menu];
+    if (menu) {
+      GTK4AdwaitaShowMenuAtWidget(menu, GTK_WIDGET(button), NULL);
+    } else [(NSButton *)control performClick:nil];
+    [item release]; return;
+  }
+  NSToolbar *toolbar = [item toolbar];
+  id delegate = [toolbar delegate];
+  if ([delegate respondsToSelector:@selector(toolbarSelectableItemIdentifiers:)]
+      && [[delegate toolbarSelectableItemIdentifiers:toolbar] containsObject:[item itemIdentifier]])
+    [toolbar setSelectedItemIdentifier:[item itemIdentifier]];
+  [NSApp sendAction:[item action] to:[item target] from:item];
+  [item release];
+}
+static void toolbarSearchChanged(GtkSearchEntry *entry, gpointer data)
+{
+  NSSearchField *field = (id)[[(NSToolbarItem *)data view] retain];
+  NSString *text = [NSString stringWithUTF8String:gtk_editable_get_text(GTK_EDITABLE(entry))];
+  if (![[field stringValue] isEqual:text]) {
+    [field setStringValue:text];
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSControlTextDidChangeNotification object:field];
+    [field sendAction:[field action] to:[field target]];
+  }
+  [field release];
+}
+static void toolbarSegmentClicked(GtkButton *button, gpointer data)
+{
+  NSToolbarItem *item = [(id)data retain];
+  NSSegmentedControl *control = (id)[item view];
+  NSInteger segment = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "appkit-segment"));
+  if ([control trackingMode] == NSSegmentSwitchTrackingSelectAny)
+    [control setSelected:![control isSelectedForSegment:segment] forSegment:segment];
+  else [control setSelectedSegment:segment];
+  [control sendAction:[control action] to:[control target]];
+  [item release];
+}
+static int nativeToolbarIconSize(void)
+{
+  // GTK measurements are logical pixels. Only the backing texture is scaled.
+  GtkWidget *image = gtk_image_new_from_icon_name("image-missing");
+  g_object_ref_sink(image);
+  gtk_image_set_icon_size(GTK_IMAGE(image), GTK_ICON_SIZE_NORMAL);
+  int minimum, natural;
+  gtk_widget_measure(image, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, NULL, NULL);
+  g_object_unref(image);
+  return MAX(1, natural);
+}
+static GtkWidget *toolbarImage(NSImage *image, int scale, int iconSize)
+{
+  // Replace standard template bitmaps with semantically equivalent GTK
+  // symbolic sources. Unknown names and missing theme icons keep their artwork.
+  const char *symbol=GTK4AdwaitaSymbolicIconForImage(image);
+  if(symbol) {
+    GtkWidget *widget=gtk_image_new_from_icon_name(symbol);
+    gtk_image_set_pixel_size(GTK_IMAGE(widget),iconSize);
+    return widget;
+  }
+  NSSize size = [image size];
+  if (size.width <= 0 || size.height <= 0) return NULL;
+  // Render the source at GTK's destination density. TIFFRepresentation can
+  // freeze a PDF at its original (often 16-point) resolution before GTK scales it.
+  NSCachedImageRep *canvas = [[NSCachedImageRep alloc]
+    initWithSize:NSMakeSize(iconSize, iconSize)
+    pixelsWide:iconSize * MAX(1, scale) pixelsHigh:iconSize * MAX(1, scale)
+    depth:[[NSScreen mainScreen] depth] separate:YES alpha:YES];
+  NSBitmapImageRep *rep = nil;
+  [[[canvas window] contentView] lockFocus];
+  @try {
+    NSRect bounds = NSMakeRect(0, 0, iconSize, iconSize);
+    NSRectFillUsingOperation(bounds, NSCompositeClear);
+    [[NSColor blackColor] set];
+    CGFloat fit = MIN(iconSize / size.width, iconSize / size.height);
+    NSRect target = NSMakeRect((iconSize - size.width * fit) / 2,
+      (iconSize - size.height * fit) / 2, size.width * fit, size.height * fit);
+    [image drawInRect:target fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
+    rep = [[[NSBitmapImageRep alloc] initWithFocusedViewRect:bounds] autorelease];
+  } @finally {
+    [[[canvas window] contentView] unlockFocus];
+    [canvas release];
+  }
+  NSData *png = [rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+  if (!png) return NULL;
+  GBytes *bytes = g_bytes_new([png bytes], [png length]);
+  GdkTexture *texture = gdk_texture_new_from_bytes(bytes, NULL);
+  g_bytes_unref(bytes);
+  if (!texture) return NULL;
+  GtkWidget *widget = gtk_image_new_from_paintable(GDK_PAINTABLE(texture));
+  gtk_image_set_pixel_size(GTK_IMAGE(widget), iconSize);
+  g_object_unref(texture);
+  return widget;
+}
+static void hostActive(GObject *host, GParamSpec *spec, gpointer data)
+{
+  GTK4AdwaitaWindowDecorationView *view = data;
+  if (!view->_windowNumber || !gtk_window_is_active(GTK_WINDOW(host))) return;
+  NSWindow *owner = [view window];
+  if ([NSApp modalWindow] && [NSApp modalWindow] != owner && ![owner worksWhenModal]) return;
+  if ([owner isMiniaturized]) [owner deminiaturize:nil];
+  [owner makeKeyWindow];
+}
+
+static void hostComputeSize(GdkToplevel *toplevel, GdkToplevelSize *size, gpointer data)
+{
+  GTK4AdwaitaWindowDecorationView *view = data;
+  NSSize requested = view->_requestedHostSize;
+  if (requested.width <= 0 || requested.height <= 0) return;
+
+  GdkToplevelState state = gdk_toplevel_get_state(toplevel);
+  if (state & (GDK_TOPLEVEL_STATE_MAXIMIZED | GDK_TOPLEVEL_STATE_FULLSCREEN |
+               GDK_TOPLEVEL_STATE_TILED)) {
+    view->_requestedHostSize = NSZeroSize;
+    return;
+  }
+
+  // GTK handles the normal min size, decorations and compositor negotiation.
+  // Apply an explicit AppKit size to the next allocation of a floating host.
+  int width, height;
+  gdk_toplevel_size_get_bounds(size, &width, &height);
+  GdkSurface *surface = GDK_SURFACE(toplevel);
+  int extraWidth = MAX(0, gdk_surface_get_width(surface) - gtk_widget_get_width(view->_host));
+  int extraHeight = MAX(0, gdk_surface_get_height(surface) - gtk_widget_get_height(view->_host));
+  gdk_toplevel_size_set_size(size, MIN(width, (int)requested.width + extraWidth),
+                                 MIN(height, (int)requested.height + extraHeight));
+}
+
+static void requestHostSize(GtkWindow *window)
+{
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(window));
+  GdkToplevelLayout *layout = gdk_toplevel_layout_new();
+  gdk_toplevel_layout_set_resizable(layout, gtk_window_get_resizable(window));
+  gdk_toplevel_present(GDK_TOPLEVEL(surface), layout);
+  gdk_toplevel_layout_unref(layout);
+}
+
+// Preserve AppKit's Return default-action contract while GTK owns focus.
+// GtkCheckButton otherwise consumes Return as its own toggle key binding.
+static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyval,
+  guint keycode, GdkModifierType state, gpointer data)
+{
+  GTK4AdwaitaWindowDecorationView *view = data;
+  if ((keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter)
+      || (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK | GDK_META_MASK))) return FALSE;
+  GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(view->_host));
+  if (!nativeContentContainsWidget(view,focus)) return FALSE;
+  // Native text entries retain their own activate signal and editing action.
+  for (GtkWidget *widget = focus; widget && widget != view->_nativeContent; widget = gtk_widget_get_parent(widget))
+    if (GTK_IS_EDITABLE(widget) || GTK_IS_POPOVER(widget)
+        || (widget==focus && g_object_get_data(G_OBJECT(widget),"appkit-custom-wrapper"))) return FALSE;
+  GtkWidget *button = gtk_window_get_default_widget(GTK_WINDOW(view->_host));
+  return button && gtk_widget_is_sensitive(button) && gtk_widget_get_mapped(button)
+    ? gtk_widget_activate(button) : FALSE;
+}
+
+@implementation GTK4AdwaitaWindowDecorationView
++ (void)offsets:(float *)l :(float *)r :(float *)t :(float *)b forStyleMask:(NSUInteger)style
+{
+  if (!hostedStyle(style)) {
+    [GSBackendWindowDecorationView offsets:l :r :t :b forStyleMask:style];
+    return;
+  }
+  *l = *r = *b = 0;
+  *t = nativeTitleHeight() * GTK4AdwaitaDisplayScale();
+}
++ (CGFloat)minFrameWidthWithTitle:(NSString *)title styleMask:(NSUInteger)style
+{
+  return hostedStyle(style) ? 240 * GTK4AdwaitaDisplayScale() : 0;
+}
++ (id)newWindowDecorationViewWithFrame:(NSRect)frame window:(NSWindow *)window
+{
+  if (!hostedStyle([window styleMask]))
+    return (id)[[GSBackendWindowDecorationView alloc] initWithFrame:frame window:window];
+  return [[self alloc] initWithFrame:frame window:window];
+}
+- (id)initWithFrame:(NSRect)frame window:(NSWindow *)owner
+{
+  if ((self = [super initWithFrame:frame window:owner])) {
+    _host = adw_window_new();
+    g_object_ref_sink(_host);
+    // AppKit supplies its own minimum size in synchronizeNativeWindow:.
+    gtk_widget_set_size_request(_host, 0, 0);
+    gtk_window_set_title(GTK_WINDOW(_host), [[owner title] UTF8String]);
+    gtk_window_set_deletable(GTK_WINDOW(_host), ([owner styleMask] & NSClosableWindowMask) != 0);
+    gtk_window_set_resizable(GTK_WINDOW(_host), ([owner styleMask] & NSResizableWindowMask) != 0);
+    _header = adw_header_bar_new();
+    AdwToolbarView *toolbar = ADW_TOOLBAR_VIEW(adw_toolbar_view_new());
+    adw_toolbar_view_add_top_bar(toolbar, _header);
+    adw_window_set_content(ADW_WINDOW(_host), GTK_WIDGET(toolbar));
+    char *layout = NULL;
+    g_object_get(gtk_settings_get_default(), "gtk-decoration-layout", &layout, NULL);
+    if (layout) {
+      char **sides = g_strsplit(layout, ":", 2);
+      GString *filtered = g_string_new("");
+      for (int side = 0; sides[side]; side++) {
+        if (side) g_string_append_c(filtered, ':');
+        char **controls = g_strsplit(sides[side], ",", -1);
+        BOOL first = YES;
+        for (int i = 0; controls[i]; i++) {
+          if (!strcmp(controls[i], "minimize") && !([owner styleMask] & NSMiniaturizableWindowMask)) continue;
+          if (!strcmp(controls[i], "maximize") && !([owner styleMask] & NSResizableWindowMask)) continue;
+          if (!strcmp(controls[i], "close") && !([owner styleMask] & NSClosableWindowMask)) continue;
+          if (!first) g_string_append_c(filtered, ',');
+          g_string_append(filtered, controls[i]); first = NO;
+        }
+        g_strfreev(controls);
+      }
+      adw_header_bar_set_decoration_layout(ADW_HEADER_BAR(_header), filtered->str);
+      g_string_free(filtered, TRUE);
+      g_strfreev(sides);
+      g_free(layout);
+    }
+    // GTK composites custom AppKit drawing beneath its live controls.
+    _nativeContent = gtk_fixed_new();
+    _nativeTables = [[NSHashTable weakObjectsHashTable] retain];
+    _nativeControls = [[GTK4AdwaitaControls alloc] initWithHost:self];
+    GtkWidget *contentOverlay = gtk_overlay_new();
+    _nativeBackground = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    gtk_widget_add_css_class(_nativeBackground,"background");
+    gtk_overlay_set_child(GTK_OVERLAY(contentOverlay), _nativeBackground);
+    CGFloat factor=owner.userSpaceScaleFactor/MAX(1,gtk_widget_get_scale_factor(_host));
+    _appKitContent=GTK4AdwaitaWindowContentNew(self,factor);
+    _appKitClip=GTK4AdwaitaClipNew(_appKitContent);
+    gtk_fixed_put(GTK_FIXED(_nativeContent),_appKitClip,0,0);
+    // GtkFixed measures its children's explicit requests. Keep a previous
+    // viewport allocation from becoming a minimum for the next window size.
+    // The zero-minimum container allocates the fixed layer at GTK's live size.
+    GtkWidget *nativeViewport=GTK4AdwaitaClipNewFilling(_nativeContent);
+    gtk_overlay_add_overlay(GTK_OVERLAY(contentOverlay), nativeViewport);
+    // Native peers follow AppKit's pane allocation without imposing the last
+    // allocation as a new minimum size on the entire GTK window.
+    gtk_overlay_set_measure_overlay(GTK_OVERLAY(contentOverlay), nativeViewport, FALSE);
+    adw_toolbar_view_set_content(toolbar, contentOverlay);
+    gtk_widget_add_css_class(_host, "gnustep-native-window");
+    GtkEventController *defaultKeys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(defaultKeys, GTK_PHASE_CAPTURE);
+    g_signal_connect(defaultKeys, "key-pressed", G_CALLBACK(controlDefaultKey), self);
+    gtk_widget_add_controller(_host, defaultKeys);
+    g_signal_connect(_host, "close-request", G_CALLBACK(hostClose), self);
+    g_signal_connect(_host, "notify::is-active", G_CALLBACK(hostActive), self);
+  }
+  return self;
+}
+// Unsupported custom views retain the normal AppKit toolbar below the header.
+- (BOOL)canHostToolbar
+{
+  if (!hasToolbar) return NO;
+  for (NSToolbarItem *item in [[window toolbar] items]) {
+    NSView *view = [item view];
+    if ([view isKindOfClass:[NSPopUpButton class]]) {
+      if (![GTK4AdwaitaView supportsView:view]) return NO;
+    } else if (view && ![view isKindOfClass:[NSSearchField class]]
+               && ![view isKindOfClass:[NSButton class]]
+               && ![view isKindOfClass:[NSSegmentedControl class]]) return NO;
+  }
+  return YES;
+}
+- (void)updateNativeToolbar
+{
+  if (!_host || _updatingToolbar) return;
+  _updatingToolbar = YES;
+  @try {
+    NSToolbar *toolbar = [window toolbar];
+    BOOL native = [self canHostToolbar];
+    NSMutableArray *signature = [NSMutableArray arrayWithObjects:
+      [NSNumber numberWithBool:native], [NSNumber numberWithInteger:[toolbar displayMode]],
+      [NSNumber numberWithInteger:[toolbar sizeMode]],
+      [NSNumber numberWithInt:gtk_widget_get_scale_factor(_host)], nil];
+    if (native) for (NSToolbarItem *item in [toolbar items]) {
+      [signature addObject:[NSArray arrayWithObjects:item, [item label] ?: @"",
+        [item toolTip] ?: @"", [NSValue valueWithPointer:[item image]],
+        [NSValue valueWithPointer:[item view]], nil]];
+    }
+    BOOL toolbarChanged = ![_toolbarSignature isEqual:signature];
+    BOOL previousNative = _nativeToolbar != NULL;
+    BOOL hadSignature = _toolbarSignature != nil;
+    if (toolbarChanged) {
+      [_toolbarSignature release]; _toolbarSignature = [signature copy];
+      for (GTK4AdwaitaView *bridge in _toolbarSelectionBridges) [bridge invalidate];
+      [_toolbarSelectionBridges removeAllObjects];
+      if (_nativeToolbar) {
+        adw_header_bar_remove(ADW_HEADER_BAR(_header), _nativeToolbar);
+        adw_header_bar_remove(ADW_HEADER_BAR(_header), _nativeToolbarSearch);
+        _nativeToolbar = _nativeToolbarItems = _nativeToolbarSearch = _nativeToolbarSelections = _toolbarOverflow = NULL;
+      }
+      if (native) {
+        int iconSize = nativeToolbarIconSize();
+        // Keep the original flat-icon footprint while insetting its artwork.
+        // GTK's image-button class still supplies the surrounding button padding.
+        int flatIconSize = [toolbar sizeMode] == NSToolbarSizeModeSmall
+          ? iconSize : (int)lround(iconSize * 1.25);
+        int flatIconPadding = [toolbar sizeMode] == NSToolbarSizeModeSmall ? 0
+          : MAX(0, ((int)lround(iconSize * 1.5) - flatIconSize) / 2);
+        _nativeToolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_hexpand(_nativeToolbar, TRUE);
+        gtk_widget_set_tooltip_text(_nativeToolbar, [[window title] UTF8String]);
+        _nativeToolbarItems = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        _nativeToolbarSearch = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        BOOL pinLeadingActions = NO;
+        for (NSToolbarItem *item in [toolbar items])
+          if ([[item view] isKindOfClass:[NSPopUpButton class]]) { pinLeadingActions = YES; break; }
+        GtkWidget *scroller = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+        // Request enough room for the actions while keeping the viewport
+        // shrinkable. Otherwise the header can allocate it zero width.
+        gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroller), TRUE);
+        gtk_widget_set_hexpand(scroller, TRUE);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), _nativeToolbarItems);
+        // Keep selection controls and their leading actions outside overflow.
+        if (pinLeadingActions) {
+          _nativeToolbarSelections = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+          gtk_box_append(GTK_BOX(_nativeToolbar), _nativeToolbarSelections);
+        }
+        gtk_box_append(GTK_BOX(_nativeToolbar), scroller);
+        _toolbarOverflow = gtk_menu_button_new();
+        gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(_toolbarOverflow), "view-more-symbolic");
+        gtk_widget_set_tooltip_text(_toolbarOverflow, "More toolbar actions");
+        GtkWidget *popover = gtk_popover_new();
+        GtkWidget *overflowItems = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_popover_set_child(GTK_POPOVER(popover), overflowItems);
+        gtk_menu_button_set_popover(GTK_MENU_BUTTON(_toolbarOverflow), popover);
+        gtk_box_append(GTK_BOX(_nativeToolbar), _toolbarOverflow);
+        for (NSToolbarItem *item in [toolbar items]) {
+          NSString *identifier = [item itemIdentifier];
+          GtkWidget *widget;
+          if ([identifier isEqual:NSToolbarSpaceItemIdentifier] || [identifier isEqual:NSToolbarFlexibleSpaceItemIdentifier]) {
+            widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+            gtk_widget_set_size_request(widget, 12, -1);
+            gtk_widget_set_hexpand(widget, [identifier isEqual:NSToolbarFlexibleSpaceItemIdentifier]);
+          } else if ([identifier isEqual:NSToolbarSeparatorItemIdentifier]
+                     || [identifier isEqual:@"NSToolbarSidebarTrackingSeparatorItemIdentifier"]
+                     || (![item view] && ![item image] && ![item action])) {
+            widget = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+          } else if ([[item view] isKindOfClass:[NSPopUpButton class]]) {
+            pinLeadingActions = NO;
+            CGFloat scale = [window userSpaceScaleFactor] / MAX(1,gtk_widget_get_scale_factor(_host));
+            GTK4AdwaitaView *bridge = [[GTK4AdwaitaView alloc] initWithView:[item view] scale:scale];
+            if (!bridge) continue;
+            if (!_toolbarSelectionBridges) _toolbarSelectionBridges = [NSMutableArray new];
+            [_toolbarSelectionBridges addObject:bridge];
+            widget = [bridge widget];
+            [bridge release];
+            gtk_box_append(GTK_BOX(_nativeToolbarSelections), widget);
+            continue;
+          } else if ([[item view] isKindOfClass:[NSSegmentedControl class]]) {
+            NSSegmentedControl *control = (id)[item view];
+            widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+            gtk_widget_add_css_class(widget, "linked");
+            for (NSInteger segment = 0; segment < [control segmentCount]; segment++) {
+              GtkWidget *part = gtk_toggle_button_new();
+              GtkWidget *image = [control imageForSegment:segment] ? toolbarImage([control imageForSegment:segment], gtk_widget_get_scale_factor(_host), iconSize) : NULL;
+              if (image) gtk_button_set_child(GTK_BUTTON(part), image);
+              else gtk_button_set_label(GTK_BUTTON(part), [[control labelForSegment:segment] UTF8String]);
+              gtk_widget_set_tooltip_text(part, [[control labelForSegment:segment] UTF8String]);
+              g_object_set_data(G_OBJECT(part), "appkit-segment", GINT_TO_POINTER(segment));
+              g_signal_connect(part, "clicked", G_CALLBACK(toolbarSegmentClicked), item);
+              gtk_box_append(GTK_BOX(widget), part);
+            }
+          } else if ([[item view] isKindOfClass:[NSSearchField class]]) {
+            widget = gtk_search_entry_new();
+            gtk_widget_set_size_request(widget, 120, -1);
+            gtk_editable_set_text(GTK_EDITABLE(widget), [[(NSSearchField *)[item view] stringValue] UTF8String]);
+            g_signal_connect(widget, "search-changed", G_CALLBACK(toolbarSearchChanged), item);
+          } else {
+            widget = gtk_button_new();
+            gtk_widget_add_css_class(widget, "flat");
+            GtkWidget *contents = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+            NSImage *image = [item image];
+            if (!image && [[item view] isKindOfClass:[NSButton class]]) image = [(NSButton *)[item view] image];
+            BOOL labelOnly = [toolbar displayMode] == NSToolbarDisplayModeLabelOnly;
+            GtkWidget *icon = image && !labelOnly ? toolbarImage(image, gtk_widget_get_scale_factor(_host), flatIconSize) : NULL;
+            if (icon && !labelOnly) {
+              gtk_widget_set_margin_start(icon, flatIconPadding);
+              gtk_widget_set_margin_end(icon, flatIconPadding);
+              gtk_widget_set_margin_top(icon, flatIconPadding);
+              gtk_widget_set_margin_bottom(icon, flatIconPadding);
+              gtk_box_append(GTK_BOX(contents), icon);
+              if ([toolbar displayMode] != NSToolbarDisplayModeIconAndLabel)
+                gtk_widget_add_css_class(widget, "image-button");
+            }
+            if (!icon || labelOnly || [toolbar displayMode] == NSToolbarDisplayModeIconAndLabel)
+              gtk_box_append(GTK_BOX(contents), gtk_label_new([[item label] UTF8String]));
+            gtk_button_set_child(GTK_BUTTON(widget), contents);
+            g_signal_connect(widget, "clicked", G_CALLBACK(toolbarClicked), item);
+          }
+          g_object_set_data_full(G_OBJECT(widget), "appkit-toolbar-item", [item retain], toolbarItemReleased);
+          gtk_widget_set_tooltip_text(widget, [([item toolTip] ?: [item label]) UTF8String]);
+          GtkWidget *group = GTK_IS_SEARCH_ENTRY(widget) ? _nativeToolbarSearch
+            : pinLeadingActions ? _nativeToolbarSelections : _nativeToolbarItems;
+          gtk_box_append(GTK_BOX(group), widget);
+          if (group == _nativeToolbarItems && GTK_IS_BUTTON(widget)) {
+            GtkWidget *overflowItem = gtk_button_new_with_label([[item label] UTF8String]);
+            gtk_widget_add_css_class(overflowItem, "flat");
+            g_object_set_data_full(G_OBJECT(overflowItem), "appkit-toolbar-item", [item retain], toolbarItemReleased);
+            g_signal_connect(overflowItem, "clicked", G_CALLBACK(toolbarClicked), item);
+            g_signal_connect_swapped(overflowItem, "clicked", G_CALLBACK(gtk_popover_popdown), popover);
+            gtk_box_append(GTK_BOX(overflowItems), overflowItem);
+          }
+        }
+        // Keep GTK's centered title widget; toolbar controls occupy its start side.
+        adw_header_bar_pack_start(ADW_HEADER_BAR(_header), _nativeToolbar);
+        adw_header_bar_pack_end(ADW_HEADER_BAR(_header), _nativeToolbarSearch);
+      }
+    }
+    // CSS changes settle on GTK's next frame. Re-measure after GLib has run
+    // rather than retaining the pre-change header height until the next reload.
+    CGFloat previous = _toolbarExtraHeight;
+    int minimum, natural;
+    gtk_widget_measure(_header, GTK_ORIENTATION_VERTICAL, -1, &minimum, &natural, NULL, NULL);
+    _toolbarExtraHeight = native ? MAX(0, natural - nativeTitleHeight()) : 0;
+    CGFloat difference = _toolbarExtraHeight - previous;
+    if (toolbarChanged && hadSignature && hasToolbar && previousNative != native)
+      difference += (native ? -1 : 1) * [[toolbar _toolbarView] _heightFromLayout];
+    if (difference) [self changeWindowHeight:difference];
+    if (toolbarChanged || difference) [self layout];
+    if (_nativeToolbar && g_get_monotonic_time() >= _toolbarValidationTime) {
+      _toolbarValidationTime = g_get_monotonic_time() + 250000;
+      for (NSToolbarItem *item in [toolbar items])
+        if ([item autovalidates] && [item action]) [item validate];
+    }
+    for (GTK4AdwaitaView *bridge in _toolbarSelectionBridges) [bridge synchronize];
+    if (_nativeToolbar) {
+      int minimum, natural;
+      gtk_widget_measure(_nativeToolbarItems, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, NULL, NULL);
+      GtkWidget *scroller = gtk_widget_get_ancestor(_nativeToolbarItems, GTK_TYPE_SCROLLED_WINDOW);
+      int available = gtk_widget_get_width(scroller);
+      if (gtk_widget_get_visible(_toolbarOverflow))
+        available += gtk_widget_get_width(_toolbarOverflow) + gtk_box_get_spacing(GTK_BOX(_nativeToolbar));
+      gtk_widget_set_visible(_toolbarOverflow, natural > available && gtk_widget_get_width(_header) > 0);
+    }
+    if (_toolbarOverflow) {
+      GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(_toolbarOverflow)));
+      GtkWidget *box = gtk_popover_get_child(GTK_POPOVER(popover));
+      for (GtkWidget *widget = gtk_widget_get_first_child(box); widget; widget = gtk_widget_get_next_sibling(widget)) {
+        NSToolbarItem *item = g_object_get_data(G_OBJECT(widget), "appkit-toolbar-item");
+        gtk_widget_set_sensitive(widget, [item isEnabled]);
+      }
+    }
+    GtkWidget *itemBoxes[] = {_nativeToolbarItems, _nativeToolbarSearch, _nativeToolbarSelections};
+    for (int box = 0; box < G_N_ELEMENTS(itemBoxes); box++) {
+    if (itemBoxes[box]) for (GtkWidget *widget = gtk_widget_get_first_child(itemBoxes[box]); widget; widget = gtk_widget_get_next_sibling(widget)) {
+      NSToolbarItem *item = g_object_get_data(G_OBJECT(widget), "appkit-toolbar-item");
+      if ([item action] || [item view]) gtk_widget_set_sensitive(widget, [item isEnabled]);
+      if ([[item view] isKindOfClass:[NSControl class]]) gtk_widget_set_sensitive(widget, [(NSControl *)[item view] isEnabled]);
+      if ([[item view] isKindOfClass:[NSSegmentedControl class]]) {
+        NSSegmentedControl *control = (id)[item view];
+        NSInteger segment = 0;
+        for (GtkWidget *part = gtk_widget_get_first_child(widget); part; part = gtk_widget_get_next_sibling(part), segment++) {
+          gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(part), [control trackingMode] != NSSegmentSwitchTrackingMomentary && [control isSelectedForSegment:segment]);
+          gtk_widget_set_sensitive(part, [control isEnabledForSegment:segment]);
+        }
+      }
+      if (GTK_IS_SEARCH_ENTRY(widget) && !gtk_widget_has_focus(widget) && !nativeToolbarHasFocus(self)) {
+        const char *text = [[(NSSearchField *)[item view] stringValue] UTF8String];
+        if (strcmp(gtk_editable_get_text(GTK_EDITABLE(widget)), text ?: ""))
+          gtk_editable_set_text(GTK_EDITABLE(widget), text ?: "");
+      }
+    }
+    }
+  } @finally { _updatingToolbar = NO; }
+}
+- (void)alignHostedMenuWithNativeToolbar:(BOOL)native
+{
+  // AppKit can restore the content frame after GTK has already allocated its
+  // body. Reconcile the current frames even if the header height is unchanged.
+  NSMenuView *menu = nil;
+  for (NSView *view in self.subviews) {
+    if ([view isKindOfClass:[NSMenuView class]]) {
+      menu = (NSMenuView *)view;
+      break;
+    }
+  }
+  if (!menu) return;
+
+  CGFloat offset = _hasMenuBodyOffset ? _menuBodyOffset
+    : (nativeTitleHeight() + _toolbarExtraHeight)
+      * GTK4AdwaitaDisplayScale() / MAX(0.001, [window userSpaceScaleFactor]);
+  NSRect menuFrame = menu.frame;
+  menuFrame.origin.y = NSMaxY(self.bounds) - offset - NSHeight(menuFrame);
+  BOOL changed = !NSEqualRects(menuFrame, menu.frame);
+  if (changed) [menu setFrame:menuFrame];
+
+  CGFloat top = NSMinY(menuFrame);
+  GSToolbarView *toolbar = [[window toolbar] _toolbarView];
+  if (hasToolbar && !native && toolbar.superview == self) {
+    NSRect frame = toolbar.frame;
+    frame.origin.y = top - NSHeight(frame);
+    if (!NSEqualRects(frame, toolbar.frame)) {
+      [toolbar setFrame:frame];
+      changed = YES;
+    }
+    top = NSMinY(frame);
+  }
+  NSView *content = [window contentView];
+  if (content.superview == self) {
+    NSRect frame = content.frame;
+    frame.size.height = MAX(0, top - NSMinY(frame));
+    if (!NSEqualRects(frame, content.frame)) {
+      [content setFrame:frame];
+      changed = YES;
+    }
+  }
+  if (changed) GTK4AdwaitaCustomViewInvalidate(_appKitContent, self.bounds);
+}
+
+- (void)layout
+{
+  BOOL native = [self canHostToolbar];
+  BOOL saved = hasToolbar;
+  if (native) hasToolbar = NO;
+  [super layout];
+  hasToolbar = saved;
+
+  [[[window toolbar] _toolbarView] setHidden:native];
+  if (hasMenu) {
+    [self alignHostedMenuWithNativeToolbar:native];
+  } else {
+    NSView *content = [window contentView];
+    if (native && content.superview == self) {
+      NSRect frame = content.frame;
+      frame.size.height = MAX(0, frame.size.height - _toolbarExtraHeight);
+      [content setFrame:frame];
+    }
+  }
+}
+- (NSRect)contentRectForFrameRect:(NSRect)rect styleMask:(NSUInteger)style
+{
+  NSRect result = [super contentRectForFrameRect:rect styleMask:style];
+  if ([self canHostToolbar]) result.size.height += [[[window toolbar] _toolbarView] _heightFromLayout] - _toolbarExtraHeight;
+  return result;
+}
+- (NSRect)frameRectForContentRect:(NSRect)rect styleMask:(NSUInteger)style
+{
+  if ([self canHostToolbar]) rect.size.height -= [[[window toolbar] _toolbarView] _heightFromLayout] - _toolbarExtraHeight;
+  return [super frameRectForContentRect:rect styleMask:style];
+}
+- (void)addToolbarView:(GSToolbarView *)view
+{
+  if (!hasToolbar) {
+    hasToolbar = YES;
+    if ([self canHostToolbar]) {
+      [_toolbarSignature release]; _toolbarSignature = nil;
+      [self addSubview:view]; [view setHidden:YES];
+      [self updateNativeToolbar]; [self layout];
+      return;
+    }
+    hasToolbar = NO;
+  }
+  [super addToolbarView:view];
+}
+- (void)removeToolbarView:(GSToolbarView *)view
+{
+  if (_nativeToolbar) {
+    hasToolbar = NO; [view removeFromSuperviewWithoutNeedingDisplay]; [view setHidden:NO];
+    [self updateNativeToolbar]; [self layout];
+  } else [super removeToolbarView:view];
+}
+- (void)adjustToolbarView:(GSToolbarView *)view
+{
+  if (_nativeToolbar) [self updateNativeToolbar];
+  else [super adjustToolbarView:view];
+}
+- (NSUInteger)backendWindowStyleMask { return NSBorderlessWindowMask; }
+- (void)setTitle:(NSString *)title
+{
+  [super setTitle:title];
+  if (_host) {
+    NSString *nativeTitle = documentEdited ? [title stringByAppendingString:@" •"] : title;
+    gtk_window_set_title(GTK_WINDOW(_host), [nativeTitle UTF8String]);
+    [self setSubtitle:[window subtitle]];
+    if (_nativeToolbar) gtk_widget_set_tooltip_text(_nativeToolbar, [nativeTitle UTF8String]);
+  }
+}
+- (void)setSubtitle:(NSString *)subtitle
+{
+  GtkWidget *title = NULL;
+  if ([subtitle length]) {
+    const char *windowTitle = gtk_window_get_title(GTK_WINDOW(_host));
+    title = adw_window_title_new(windowTitle ?: "", [subtitle UTF8String]);
+  }
+  adw_header_bar_set_title_widget(ADW_HEADER_BAR(_header), title);
+}
+- (void)setDocumentEdited:(BOOL)edited
+{
+  [super setDocumentEdited:edited];
+  NSString *title = [window title];
+  if (edited) title = [title stringByAppendingString:@" •"];
+  gtk_window_set_title(GTK_WINDOW(_host), [title UTF8String]);
+  [self setSubtitle:[window subtitle]];
+}
+- (void)setWindowNumber:(int)number
+{
+  if (_windowNumber && !number) {
+    [_hostTimer invalidate];
+    _hostTimer = nil;
+    _wantedVisible = NO;
+    _lastHostSize = NSZeroSize;
+    _requestedHostSize = NSZeroSize;
+    _hasMenuBodyOffset = NO;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(_host));
+    if (surface) g_signal_handlers_disconnect_by_func(surface, G_CALLBACK(hostComputeSize), self);
+    gtk_widget_set_visible(_host, FALSE);
+  }
+  [super setWindowNumber:number];
+  if (number && !_windowNumber && _host) {
+    _windowNumber = number;
+    gtk_widget_realize(_host);
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(_host));
+    g_signal_connect_after(surface, "compute-size", G_CALLBACK(hostComputeSize), self);
+    _hostTimer = [NSTimer timerWithTimeInterval:0.01 target:self
+      selector:@selector(synchronizeNativeWindow:) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:_hostTimer forMode:NSRunLoopCommonModes];
+    [[NSRunLoop mainRunLoop] addTimer:_hostTimer forMode:NSModalPanelRunLoopMode];
+    [[NSRunLoop mainRunLoop] addTimer:_hostTimer forMode:NSEventTrackingRunLoopMode];
+    [self placeNativeWindow:[window frame]];
+  }
+  _windowNumber = number;
+}
+
+- (BOOL)placeNativeWindow:(NSRect)frame
+{
+  if (!_host || !_windowNumber) return NO;
+  NSRect old = [window frame];
+  int scale = GTK4AdwaitaDisplayScale();
+  GtkBorder border, padding;
+  gtk_style_context_get_border(gtk_widget_get_style_context(_host), &border);
+  gtk_style_context_get_padding(gtk_widget_get_style_context(_host), &padding);
+  int width = MAX(1, lround(frame.size.width / scale));
+  int height = MAX(1, lround(frame.size.height / scale));
+  gtk_window_set_default_size(GTK_WINDOW(_host),
+    width + border.left + border.right + padding.left + padding.right,
+    height + border.top + border.bottom + padding.top + padding.bottom);
+  if (gtk_widget_get_mapped(_host) && !NSEqualSizes(old.size, frame.size)) {
+    _requestedHostSize = NSMakeSize(width, height);
+    _sizeRequestTime = g_get_monotonic_time();
+    _nextSizeRequest = _sizeRequestTime + 50 * G_TIME_SPAN_MILLISECOND;
+    requestHostSize(GTK_WINDOW(_host));
+  }
+  // Keep AppKit's backing size and virtual frame for layout and coordinate
+  // conversion. The compositor decides where the visible GTK surface goes.
+  GSDisplayServer *server = GSServerForWindow(window);
+  [server placewindow:frame :_windowNumber];
+  if (!NSEqualPoints(old.origin, frame.origin) && NSEqualSizes(old.size, frame.size)) {
+    NSEvent *event = [NSEvent otherEventWithType:NSAppKitDefined location:frame.origin
+      modifierFlags:0 timestamp:0 windowNumber:_windowNumber context:nil
+      subtype:GSAppKitWindowMoved data1:frame.origin.x data2:frame.origin.y];
+    [window sendEvent:event];
+  }
+  return YES;
+}
+
+- (BOOL)orderNativeWindow:(NSInteger)place relativeTo:(NSInteger)other
+{
+  if (!_windowNumber || !_host) return NO;
+  _wantedVisible = place != NSWindowOut;
+  if (_wantedVisible) {
+    NSWindow *owner = [window sheetParent] ?: [window parentWindow];
+    if (!owner && [NSApp modalWindow] == window && [NSApp mainWindow] != window) owner = [NSApp mainWindow];
+    gtk_window_set_transient_for(GTK_WINDOW(_host), GTK4AdwaitaHostForWindow(owner));
+    gtk_window_set_modal(GTK_WINDOW(_host), [NSApp modalWindow] == window || [window sheetParent] != nil);
+    if (place == NSWindowAbove)
+      gtk_window_present(GTK_WINDOW(_host));
+    else
+      gtk_widget_set_visible(_host, TRUE);
+    [self synchronizeNativeWindow:nil];
+  } else {
+    _requestedHostSize = NSZeroSize;
+    gtk_widget_set_visible(_host, FALSE);
+  }
+  return YES;
+}
+- (void)focusAppKitContent
+{
+  if (!_appKitContent || !gtk_widget_get_mapped(_host)) return;
+  if (![window isKeyWindow] && !gtk_window_is_active(GTK_WINDOW(_host))) return;
+  if ([NSApp modalWindow] && [NSApp modalWindow] != window && ![window worksWhenModal]) return;
+  gtk_widget_grab_focus(_appKitContent);
+}
+- (BOOL)miniaturizeNativeWindow
+{
+  if (!_host) return NO;
+  gtk_window_minimize(GTK_WINDOW(_host));
+  return YES;
+}
+- (void)display
+{
+  [super display];
+  GTK4AdwaitaCustomViewInvalidate(_appKitContent,self.bounds);
+  [self synchronizeNativeWindow:nil];
+}
+- (BOOL)focusNativeWindow
+{
+  if(!gtk_root_get_focus(GTK_ROOT(_host))) gtk_widget_grab_focus(_appKitContent);
+  GdkSurface *surface=gtk_native_get_surface(GTK_NATIVE(_host));
+  if(surface && gtk_widget_get_mapped(_host)) gdk_toplevel_focus(GDK_TOPLEVEL(surface),GDK_CURRENT_TIME);
+  return YES;
+}
+- (void)displayIfNeeded
+{
+  [super displayIfNeeded];
+  GTK4AdwaitaCustomViewInvalidate(_appKitContent,self.bounds);
+  /* Split-view tracking already runs AppKit's autodisplay performer. Commit
+   * native geometry at that boundary instead of waiting for the host timer. */
+  [self synchronizeNativeWindow:nil];
+}
+- (void)synchronizeNativeWindow:(id)sender
+{
+  // GTK callbacks can request AppKit display while a frame or input gesture
+  // still uses this widget tree. Let the host timer synchronize after GTK
+  // returns, including any structural changes that require replacing peers.
+  if (_placing || !_windowNumber || !_wantedVisible || g_main_depth()>0) return;
+  [self retain];
+  _placing = YES;
+  @try {
+    // AppKit display can be requested by a GTK allocation/draw callback.
+    // Reentering GLib there can destroy/rebind widgets in the active GTK frame.
+    for (int i = 0; g_main_depth()==0 && i < 64 && g_main_context_pending(NULL); i++)
+      g_main_context_iteration(NULL, FALSE);
+    if (!_windowNumber) return;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(_host));
+    if (!surface) return;
+    int scale = GTK4AdwaitaDisplayScale();
+    NSWindow *parentWindow = [window sheetParent] ?: [window parentWindow];
+    if (!parentWindow && [NSApp modalWindow] == window && [NSApp mainWindow] != window) parentWindow = [NSApp mainWindow];
+    GtkWindow *parent = GTK4AdwaitaHostForWindow(parentWindow);
+    if (gtk_window_get_transient_for(GTK_WINDOW(_host)) != parent)
+      gtk_window_set_transient_for(GTK_WINDOW(_host), parent);
+    BOOL modal = [NSApp modalWindow] == window || [window sheetParent] != nil;
+    if (gtk_window_get_modal(GTK_WINDOW(_host)) != modal)
+      gtk_window_set_modal(GTK_WINDOW(_host), modal);
+    [self updateNativeToolbar];
+    graphene_rect_t body;
+    BOOL hasBody = gtk_widget_compute_bounds(_nativeContent, _host, &body);
+    BOOL nativeToolbar = [self canHostToolbar];
+    if (hasMenu && hasBody && body.size.width > 0 && body.size.height > 0) {
+      _menuBodyOffset = body.origin.y * MAX(1, gtk_widget_get_scale_factor(_host))
+        / MAX(0.001, [window userSpaceScaleFactor]);
+      _hasMenuBodyOffset = YES;
+      [self alignHostedMenuWithNativeToolbar:nativeToolbar];
+    }
+    NSMutableArray *nativeRects = [NSMutableArray arrayWithArray:[_nativeControls update]];
+    BOOL fallbackNeeded=hasMenu || (hasToolbar && !nativeToolbar)
+      || !GSNativeViewPeerForView(window.contentView);
+    gtk_widget_set_visible(_appKitClip,fallbackNeeded);
+    for (GTK4AdwaitaTable *peer in [_nativeTables allObjects]) {
+      if ([peer update] && !NSIsEmptyRect([peer hostRect]))
+        [nativeRects addObject:[NSValue valueWithRect:[peer hostRect]]];
+    }
+    if (!gtk_widget_get_mapped(_host)) return;
+    double alpha = [window alphaValue];
+    if (fabs(gtk_widget_get_opacity(_host) - alpha) > 0.001)
+      gtk_widget_set_opacity(_host, alpha);
+    NSSize minSize = [window minSize];
+    if (!NSEqualSizes(minSize, _nativeMinSize)) {
+      GtkWidget *content = GTK4AdwaitaWindowContent(GTK_WINDOW(_host));
+      gtk_widget_set_size_request(content, MAX(0, ceil(minSize.width / scale)),
+        MAX(0, ceil(minSize.height / scale - nativeTitleHeight() - _toolbarExtraHeight)));
+      _nativeMinSize = minSize;
+    }
+    NSRect frame = [window frame];
+    NSSize hostSize = NSMakeSize(gtk_widget_get_width(_host), gtk_widget_get_height(_host));
+    if (_requestedHostSize.width > 0) {
+      gint64 now = g_get_monotonic_time();
+      if (NSEqualSizes(_requestedHostSize, hostSize) ||
+          now - _sizeRequestTime >= 300 * G_TIME_SPAN_MILLISECOND) {
+        _requestedHostSize = NSZeroSize;
+        _lastHostSize = NSZeroSize;
+      } else if (now >= _nextSizeRequest) {
+        // A configure queued before the AppKit request can restore the old
+        // size. Retry once GTK has processed it, with a bounded deadline.
+        _nextSizeRequest = now + 50 * G_TIME_SPAN_MILLISECOND;
+        requestHostSize(GTK_WINDOW(_host));
+      }
+    }
+    NSSize backingSize = NSMakeSize(hostSize.width * scale, hostSize.height * scale);
+    if (_requestedHostSize.width <= 0 && backingSize.width > 0 && backingSize.height > 0 &&
+        !NSEqualSizes(_lastHostSize, backingSize)) {
+      _lastHostSize = backingSize;
+      if (!NSEqualSizes(frame.size, backingSize)) {
+        frame.size = backingSize;
+        [GSServerForWindow(window) placewindow:frame :_windowNumber];
+      }
+    }
+    ASSIGNCOPY(_nativeRegions,nativeRects);
+    if (hasBody) {
+      CGFloat factor=window.userSpaceScaleFactor/MAX(1,gtk_widget_get_scale_factor(_host));
+      GTK4AdwaitaCustomViewSetScale(_appKitContent,factor);
+      GtkAllocation allocation={-lround(body.origin.x),-lround(body.origin.y),
+        MAX(1,lround(NSWidth(self.bounds)*factor)),MAX(1,lround(NSHeight(self.bounds)*factor))};
+      GTK4AdwaitaClipSetAllocation(_appKitClip,allocation);
+      GtkAllocation placement={0,0,MAX(1,gtk_widget_get_width(_nativeContent)),MAX(1,gtk_widget_get_height(_nativeContent))};
+      GTK4AdwaitaClipPlace(_appKitClip,_nativeContent,placement);
+    }
+  } @finally {
+    _placing = NO;
+    [self release];
+  }
+}
+- (void)dealloc
+{
+  GTK4AdwaitaWindowContentDetach(_appKitContent);
+  for (GTK4AdwaitaTable *peer in [_nativeTables allObjects]) [peer invalidate];
+  [_nativeTables release]; [_nativeRegions release];
+  [_nativeControls release];
+  [_hostTimer invalidate];
+  [_toolbarSignature release];
+  for (GTK4AdwaitaView *bridge in _toolbarSelectionBridges) [bridge invalidate];
+  [_toolbarSelectionBridges release];
+  if (_host) {
+    gtk_window_destroy(GTK_WINDOW(_host));
+    g_object_unref(_host);
+  }
+  [super dealloc];
+}
+@end

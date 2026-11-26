@@ -1,0 +1,48 @@
+# GTK4Adwaita
+
+GTK4Adwaita is a Libadwaita variant of the GTK4Wayland GNUstep theme. It hosts
+AppKit windows in an `AdwWindow` with an `AdwToolbarView` and `AdwHeaderBar`.
+AppKit alerts and document save prompts use `AdwAlertDialog`. Libadwaita
+supplies the styling, including the system light or dark appearance. Native
+GTK controls, menus and file panels use the GTK4Wayland adapters.
+
+## Build and run
+
+Load the same GNUstep Make, Base, GUI and Objective-C runtime environment as
+GTK4Wayland. The app uses the GNUstep Wayland/Cairo backend named `wayland`.
+See [the GTK4Wayland setup](../GTK4Wayland/README.md#build-and-run) for
+backend build instructions.
+
+Install development packages that provide `gtk4-wayland` and
+`libadwaita-1 >= 1.5` through pkg-config. The Debian package is
+`libadwaita-1-dev`. From this directory, build and install the provider.
+
+```sh
+make
+make install
+pkg-config --libs gnustep-theme-GTK4Adwaita
+```
+
+For an app with GNUstep application theme support, rebuild with
+`GNUSTEP_APPLICATION_THEME=GTK4Adwaita`. A manual build can use the pkg-config
+link flags above. Launch from a Wayland session.
+
+```sh
+env -u DISPLAY GDK_BACKEND=wayland /path/to/MyApp -GSBackend wayland
+```
+
+The compositor controls window placement and stacking. The theme shares
+GTK4Wayland's single monitor scale for AppKit layout.
+
+## Smoke test
+
+With the named Wayland backend installed and the GNUstep build environment
+loaded, run from this directory in a Wayland session.
+
+```sh
+bash tests/smoke.sh
+GTK4_ADWAITA_SMOKE_DARK=1 bash tests/smoke.sh
+```
+
+The test unsets `DISPLAY` and exercises Libadwaita appearance, native window
+hosting, a GTK control, resizing, a popup menu and a document save response.
