@@ -162,9 +162,20 @@ static gboolean nativeMenuShortcut(GtkWidget *widget, GVariant *arguments, gpoin
 }
 @end
 
+// GMenu can't hold an AppKit view: AppKit shows menus that have one.
+static BOOL menuHasItemView(NSMenu *menu)
+{
+  for (NSMenuItem *item in [menu itemArray]) {
+    if ([item respondsToSelector:@selector(view)] && [(id)item view]) return YES;
+    if ([item hasSubmenu] && menuHasItemView([item submenu])) return YES;
+  }
+  return NO;
+}
+
 BOOL GTK4AdwaitaShowMenuAtWidget(NSMenu *menu, GtkWidget *anchor, const GdkRectangle *rect)
 {
   if (!menu || !anchor || !gtk_widget_get_mapped(anchor)) return NO;
+  if (menuHasItemView(menu)) return NO;
   if ([[menu delegate] respondsToSelector:@selector(menuWillOpen:)])
     [[menu delegate] menuWillOpen:menu];
   GTK4MenuSession *session = [GTK4MenuSession new];
