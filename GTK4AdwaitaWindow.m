@@ -619,6 +619,16 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
     }
     top = NSMinY(frame);
   }
+  NSView *accessories = [self titlebarAccessoryArea];
+  if (accessories) {
+    NSRect frame = accessories.frame;
+    frame.origin.y = top - NSHeight(frame);
+    if (!NSEqualRects(frame, accessories.frame)) {
+      [accessories setFrame:frame];
+      changed = YES;
+    }
+    top = NSMinY(frame);
+  }
   NSView *content = [window contentView];
   if (content.superview == self) {
     NSRect frame = content.frame;
@@ -648,6 +658,12 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
       NSRect frame = content.frame;
       frame.size.height = MAX(0, frame.size.height - _toolbarExtraHeight);
       [content setFrame:frame];
+    }
+    NSView *accessories = [self titlebarAccessoryArea];
+    if (native && accessories) {
+      NSPoint origin = accessories.frame.origin;
+      origin.y -= _toolbarExtraHeight;
+      [accessories setFrameOrigin:origin];
     }
   }
 }
@@ -867,7 +883,7 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
       [self alignHostedMenuWithNativeToolbar:nativeToolbar];
     }
     NSMutableArray *nativeRects = [NSMutableArray arrayWithArray:[_nativeControls update]];
-    BOOL fallbackNeeded=hasMenu || (hasToolbar && !nativeToolbar)
+    BOOL fallbackNeeded=hasMenu || [self titlebarAccessoryArea] || (hasToolbar && !nativeToolbar)
       || !GSNativeViewPeerForView(window.contentView);
     gtk_widget_set_visible(_appKitClip,fallbackNeeded);
     for (GTK4AdwaitaTable *peer in [_nativeTables allObjects]) {
