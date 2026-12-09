@@ -24,6 +24,8 @@ GtkWidget *GTK4AdwaitaWindowContent(GtkWindow *host);
   GtkWidget *_nativeToolbar;
   GtkWidget *_nativeToolbarItems;
   GtkWidget *_nativeToolbarSearch;
+  GtkWidget *_nativeToolbarSearchRows;
+  CGFloat _toolbarSearchHeight;
   GtkWidget *_nativeToolbarSelections;
   GtkWidget *_toolbarOverflow;
   NSArray *_toolbarSignature;
