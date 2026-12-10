@@ -367,6 +367,29 @@ static void setNativeColors(NSColorList *list, GtkWidget *widget)
   CGFloat sourceScale=view.window?view.window.userSpaceScaleFactor:[[NSScreen mainScreen] userSpaceScaleFactor];
   return MAX(minimum,natural)*nativeScale/MAX(.001,sourceScale);
 }
+// GSTabBar shows an AdwTabBar: give it that bar's height, measured with
+// one tab.
+- (CGFloat)tabBarHeight
+{
+  if(!_available) return [super tabBarHeight];
+  static int height=0;
+  if(height==0) {
+    AdwTabView *tabs=g_object_ref_sink(adw_tab_view_new());
+    GtkWidget *bar=GTK_WIDGET(g_object_ref_sink(adw_tab_bar_new()));
+    adw_tab_bar_set_autohide(ADW_TAB_BAR(bar),FALSE);
+    adw_tab_bar_set_view(ADW_TAB_BAR(bar),tabs);
+    adw_tab_page_set_title(adw_tab_view_append(tabs,gtk_box_new(GTK_ORIENTATION_VERTICAL,0)),"Tab");
+    int minimum=0,natural=0;
+    gtk_widget_measure(bar,GTK_ORIENTATION_VERTICAL,-1,&minimum,&natural,NULL,NULL);
+    adw_tab_bar_set_view(ADW_TAB_BAR(bar),NULL);
+    g_object_unref(bar); g_object_unref(tabs);
+    height=MAX(minimum,natural);
+  }
+  if(height<=0) return [super tabBarHeight];
+  CGFloat nativeScale=gtk_widget_get_scale_factor(_renderer.window);
+  CGFloat sourceScale=[[NSScreen mainScreen] userSpaceScaleFactor];
+  return height*nativeScale/MAX(.001,sourceScale);
+}
 - (BOOL)drawSplitViewDividerInRect:(NSRect)rect inView:(NSSplitView *)view
 {
   // A GtkPaned owns the separator of a split it hosts. AppKit draws the

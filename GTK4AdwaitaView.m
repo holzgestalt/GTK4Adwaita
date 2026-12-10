@@ -4,6 +4,9 @@
 #import "GTK4AdwaitaImages.h"
 #import "GTK4AdwaitaStepper.h"
 #import "GTK4AdwaitaTable.h"
+#import "GTK4AdwaitaMenu.h"
+#import <GNUstepGUI/GSTabBar.h>
+#include <adwaita.h>
 #include <objc/runtime.h>
 static char layoutInputKey;
 // Retain the initial spring/strut coordinate system across native scene
@@ -311,7 +314,8 @@ static BOOL containerView(NSView *view)
 static BOOL customView(NSView *view)
 {
   if (!GTK4AdwaitaCanWrapView(view) || containerView(view)) return NO;
-  Class base = [view isKindOfClass:[NSTabView class]] ? [NSTabView class]
+  Class base = [view isKindOfClass:[GSTabBar class]] ? [GSTabBar class]
+    : [view isKindOfClass:[NSTabView class]] ? [NSTabView class]
     : [view isKindOfClass:[NSBox class]] ? [NSBox class]
     : [view isKindOfClass:[NSComboBox class]] ? [NSComboBox class]
     : [view isKindOfClass:[NSStepper class]] ? [NSStepper class]
@@ -360,6 +364,13 @@ static void splitPositionChanged(GObject *paned,GParamSpec *spec,gpointer bridge
 - (void)sliderChanged:(GtkWidget *)widget;
 - (void)stepperChanged:(GtkWidget *)widget;
 - (void)tabChanged:(GtkWidget *)stack;
+- (void)synchronizeTabBar:(GSTabBar *)bar widget:(GtkWidget *)widget;
+- (void)scheduleTabBarSynchronization;
+- (void)tabBarViewSelected:(AdwTabView *)tabs;
+- (void)tabBarView:(AdwTabView *)tabs close:(AdwTabPage *)page;
+- (void)tabBarView:(AdwTabView *)tabs reordered:(AdwTabPage *)page to:(int)position;
+- (void)tabBarAdd:(GtkWidget *)button;
+- (void)tabBar:(GtkWidget *)tabBar pressed:(GtkGesture *)gesture x:(double)x y:(double)y;
 - (void)reflectNativeGeometry;
 @end
 static void entryChanged(GtkEditable *editable, gpointer bridge) { [(GTK4AdwaitaView *)bridge entryChanged:GTK_WIDGET(editable)]; }
@@ -456,6 +467,50 @@ static gboolean progressTick(GtkWidget *widget,GdkFrameClock *clock,gpointer unu
 }
 static void tabChanged(GObject *stack,GParamSpec *spec,gpointer bridge)
 { [(GTK4AdwaitaView *)bridge tabChanged:GTK_WIDGET(stack)]; }
+// GSTabBar: an AdwTabBar showing an AdwTabView whose pages are empty, so
+// only the tabs show. The application's own views show the document.
+static BOOL tabBarSyncing(AdwTabView *tabs)
+{ return g_object_get_data(G_OBJECT(tabs),"appkit-tab-syncing")!=NULL; }
+static void tabBarSelected(GObject *tabs,GParamSpec *spec,gpointer bridge)
+{ if(!tabBarSyncing(ADW_TAB_VIEW(tabs))) [(GTK4AdwaitaView *)bridge tabBarViewSelected:ADW_TAB_VIEW(tabs)]; }
+static gboolean tabBarClosePage(AdwTabView *tabs,AdwTabPage *page,gpointer bridge)
+{
+  if(tabBarSyncing(tabs)) adw_tab_view_close_page_finish(tabs,page,TRUE);
+  else [(GTK4AdwaitaView *)bridge tabBarView:tabs close:page];
+  return GDK_EVENT_STOP;
+}
+static void tabBarReordered(AdwTabView *tabs,AdwTabPage *page,int position,gpointer bridge)
+{ if(!tabBarSyncing(tabs)) [(GTK4AdwaitaView *)bridge tabBarView:tabs reordered:page to:position]; }
+static void tabBarAddClicked(GtkButton *button,gpointer bridge)
+{ [(GTK4AdwaitaView *)bridge tabBarAdd:GTK_WIDGET(button)]; }
+static void tabBarPressed(GtkGestureClick *gesture,int presses,double x,double y,gpointer bridge)
+{
+  GtkWidget *tabBar=gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+  [(GTK4AdwaitaView *)bridge tabBar:tabBar pressed:GTK_GESTURE(gesture) x:x y:y];
+}
+// The page of the tab under a point. Libadwaita's tab widgets are private,
+// but each one has a page property.
+static AdwTabPage *tabBarPageAt(GtkWidget *tabBar,double x,double y)
+{
+  for(GtkWidget *w=gtk_widget_pick(tabBar,x,y,GTK_PICK_DEFAULT);w && w!=tabBar;w=gtk_widget_get_parent(w)) {
+    GParamSpec *spec=g_object_class_find_property(G_OBJECT_GET_CLASS(w),"page");
+    if(spec && G_PARAM_SPEC_VALUE_TYPE(spec)==ADW_TYPE_TAB_PAGE) {
+      AdwTabPage *page=NULL;
+      g_object_get(w,"page",&page,NULL);
+      if(page) g_object_unref(page);
+      return page;
+    }
+  }
+  return NULL;
+}
+static AdwTabPage *tabBarPageForItem(AdwTabView *tabs,GSTabBarItem *item)
+{
+  for(int i=0;i<adw_tab_view_get_n_pages(tabs);i++) {
+    AdwTabPage *page=adw_tab_view_get_nth_page(tabs,i);
+    if(g_object_get_data(G_OBJECT(page),"appkit-tab-item")==item) return page;
+  }
+  return NULL;
+}
 static void scrollChanged(GtkAdjustment *adjustment,gpointer bridge)
 {
   GtkWidget *widget=g_object_get_data(G_OBJECT(adjustment),"appkit-scroll-widget");
@@ -698,6 +753,8 @@ static void popupItemBind(GtkSignalListItemFactory *factory, GtkListItem *item, 
 static void disconnectBridgeCallbacks(GtkWidget *widget, gpointer bridge)
 {
   g_signal_handlers_disconnect_by_data(widget, bridge);
+  AdwTabView *tabs=g_object_get_data(G_OBJECT(widget),"appkit-tab-view");
+  if(tabs) g_signal_handlers_disconnect_by_data(tabs, bridge);
   if(g_object_get_data(G_OBJECT(widget),"appkit-bridge")==bridge) g_object_set_data(G_OBJECT(widget),"appkit-bridge",NULL);
   for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child))
     disconnectBridgeCallbacks(child, bridge);
@@ -839,7 +896,8 @@ static void gs_split_pane_slot_init(GSSplitPaneSlot *slot) {}
   if([view isKindOfClass:[NSPathControl class]]) return [(NSPathControl *)view pathStyle]==NSPathStyleStandard;
   BOOL control = [view isKindOfClass:[NSColorWell class]] || [view isKindOfClass:[NSTabView class]] || [view isKindOfClass:[NSBox class]] || [view isKindOfClass:[NSStepper class]] || [view isKindOfClass:[NSSlider class]] || [view isKindOfClass:[NSProgressIndicator class]] || [view isKindOfClass:[NSTextField class]] || [view isKindOfClass:[NSImageView class]]
     || [view isKindOfClass:[NSButton class]] || [view isKindOfClass:[NSSwitch class]]
-    || [view isKindOfClass:[NSSegmentedControl class]] || [view isKindOfClass:[NSMatrix class]];
+    || [view isKindOfClass:[NSSegmentedControl class]] || [view isKindOfClass:[NSMatrix class]]
+    || [view isKindOfClass:[GSTabBar class]];
   if([view isKindOfClass:[NSBox class]]) {
     NSBox *box=(id)view;
     // Explicit colors/custom borders have no GtkFrame equivalent.
@@ -862,6 +920,7 @@ static void gs_split_pane_slot_init(GSSplitPaneSlot *slot) {}
       if (![cell isKindOfClass:[NSButtonCell class]] || !radioCell((id)cell)) return NO;
   }
   Class base = [view isKindOfClass:[NSColorWell class]] ? [NSColorWell class]
+    : [view isKindOfClass:[GSTabBar class]] ? [GSTabBar class]
     : [view isKindOfClass:[NSTabView class]] ? [NSTabView class]
     : [view isKindOfClass:[NSBox class]] ? [NSBox class]
     : [view isKindOfClass:[NSComboBox class]] ? [NSComboBox class]
@@ -1134,6 +1193,31 @@ static void gs_split_pane_slot_init(GSSplitPaneSlot *slot) {}
   else if ([view isKindOfClass:[NSPathControl class]]) {
     widget=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,0);
     pathContent(widget,(NSPathControl *)view,self,_scale);
+  }
+  else if ([view isKindOfClass:[GSTabBar class]] && !customView(view)) {
+    AdwTabView *tabs=g_object_ref_sink(adw_tab_view_new());
+    widget=GTK_WIDGET(adw_tab_bar_new());
+    adw_tab_bar_set_view(ADW_TAB_BAR(widget),tabs);
+    adw_tab_bar_set_autohide(ADW_TAB_BAR(widget),FALSE);
+    gtk_widget_set_valign(widget,GTK_ALIGN_START);
+    g_object_set_data_full(G_OBJECT(widget),"appkit-tab-view",tabs,g_object_unref);
+    g_object_set_data(G_OBJECT(tabs),"appkit-view",view);
+    g_object_set_data(G_OBJECT(widget),"appkit-view",view);
+    GtkWidget *add=gtk_button_new_from_icon_name("tab-new-symbolic");
+    gtk_widget_add_css_class(add,"flat");
+    gtk_widget_set_tooltip_text(add,"New Tab");
+    g_object_set_data(G_OBJECT(add),"appkit-tab-bar",widget);
+    g_signal_connect(add,"clicked",G_CALLBACK(tabBarAddClicked),self);
+    adw_tab_bar_set_end_action_widget(ADW_TAB_BAR(widget),add);
+    g_signal_connect(tabs,"notify::selected-page",G_CALLBACK(tabBarSelected),self);
+    g_signal_connect(tabs,"close-page",G_CALLBACK(tabBarClosePage),self);
+    g_signal_connect(tabs,"page-reordered",G_CALLBACK(tabBarReordered),self);
+    GtkGesture *click=gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click),GDK_BUTTON_SECONDARY);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click),GTK_PHASE_CAPTURE);
+    g_signal_connect(click,"pressed",G_CALLBACK(tabBarPressed),self);
+    gtk_widget_add_controller(widget,GTK_EVENT_CONTROLLER(click));
+    [self synchronizeTabBar:(GSTabBar *)view widget:widget];
   }
   else if (customView(view) || drawingLeaf(view)) widget=GTK4AdwaitaCustomViewNew(view,_scale);
   else if ([view isKindOfClass:[NSComboBox class]]) {
@@ -1584,6 +1668,7 @@ static void gs_split_pane_slot_init(GSSplitPaneSlot *slot) {}
       gtk_widget_set_size_request(widget,ruler.orientation==NSVerticalRuler?thickness:-1,ruler.orientation==NSHorizontalRuler?thickness:-1);
     }
     if (GTK4AdwaitaIsCustomView(widget)) continue;
+    if ([view isKindOfClass:[GSTabBar class]]) { [self synchronizeTabBar:(GSTabBar *)view widget:widget]; continue; }
     if ([view isKindOfClass:[NSSplitView class]]) {
       NSSplitView *split=(id)view;
       if (![split.subviews isEqual:(id)g_object_get_data(G_OBJECT(widget),"appkit-split-panes")]) continue;
@@ -1910,6 +1995,111 @@ static void gs_split_pane_slot_init(GSSplitPaneSlot *slot) {}
     }
   }
   } @finally { _synchronizing = NO; [self release]; }
+}
+- (void)synchronizeTabBar:(GSTabBar *)bar widget:(GtkWidget *)widget
+{
+  AdwTabView *tabs=g_object_get_data(G_OBJECT(widget),"appkit-tab-view");
+  NSArray *items=bar.items;
+  g_object_set_data(G_OBJECT(tabs),"appkit-tab-syncing",GINT_TO_POINTER(1));
+  // Pages follow the items one by one, so Libadwaita animates the tabs
+  // that come, go and move.
+  for(int i=adw_tab_view_get_n_pages(tabs)-1;i>=0;i--) {
+    AdwTabPage *page=adw_tab_view_get_nth_page(tabs,i);
+    if([items indexOfObjectIdenticalTo:g_object_get_data(G_OBJECT(page),"appkit-tab-item")]==NSNotFound)
+      adw_tab_view_close_page(tabs,page);
+  }
+  for(NSUInteger i=0;i<items.count;i++) {
+    GSTabBarItem *item=items[i];
+    AdwTabPage *page=tabBarPageForItem(tabs,item);
+    if(!page) {
+      page=adw_tab_view_insert(tabs,gtk_box_new(GTK_ORIENTATION_VERTICAL,0),(int)i);
+      g_object_set_data(G_OBJECT(page),"appkit-tab-item",item);
+    } else if(adw_tab_view_get_page_position(tabs,page)!=(int)i)
+      adw_tab_view_reorder_page(tabs,page,(int)i);
+    // An edited document's title starts with a dot, as in GNOME's editors.
+    NSString *title=item.isEdited?[@"\u2022 " stringByAppendingString:item.title]:item.title;
+    if(g_strcmp0(adw_tab_page_get_title(page),title.UTF8String)) adw_tab_page_set_title(page,title.UTF8String);
+    char *tip=item.toolTip?g_markup_escape_text(item.toolTip.UTF8String,-1):NULL;
+    if(g_strcmp0(adw_tab_page_get_tooltip(page),tip)) adw_tab_page_set_tooltip(page,tip);
+    g_free(tip);
+    if(g_object_get_data(G_OBJECT(page),"appkit-image")!=item.image) {
+      GdkTexture *texture=item.image?imageTexture(item.image):NULL;
+      adw_tab_page_set_icon(page,texture?G_ICON(texture):NULL);
+      if(texture) g_object_unref(texture);
+      g_object_set_data(G_OBJECT(page),"appkit-image",item.image);
+    }
+  }
+  NSInteger selected=bar.indexOfSelectedItem;
+  if(selected>=0) {
+    AdwTabPage *page=adw_tab_view_get_nth_page(tabs,(int)selected);
+    if(adw_tab_view_get_selected_page(tabs)!=page) adw_tab_view_set_selected_page(tabs,page);
+  }
+  gtk_widget_set_visible(adw_tab_bar_get_end_action_widget(ADW_TAB_BAR(widget)),bar.showsAddButton);
+  g_object_set_data(G_OBJECT(tabs),"appkit-tab-syncing",NULL);
+}
+// After a user action the bar may differ from the tab view: the delegate
+// may refuse a selection, a move or a close. Libadwaita is inside its own
+// signal here, so the tab view follows the bar once that has returned.
+static gboolean tabBarResynchronize(gpointer bridge)
+{
+  [(GTK4AdwaitaView *)bridge synchronize];
+  [(GTK4AdwaitaView *)bridge release];
+  return G_SOURCE_REMOVE;
+}
+- (void)scheduleTabBarSynchronization
+{
+  if(_invalidated) return;
+  g_idle_add(tabBarResynchronize,[self retain]);
+}
+- (void)tabBarViewSelected:(AdwTabView *)tabs
+{
+  if(_invalidated) return;
+  GSTabBar *bar=g_object_get_data(G_OBJECT(tabs),"appkit-view");
+  AdwTabPage *page=adw_tab_view_get_selected_page(tabs);
+  NSUInteger index=page?[bar indexOfItem:g_object_get_data(G_OBJECT(page),"appkit-tab-item")]:NSNotFound;
+  if(index!=NSNotFound && (NSInteger)index!=bar.indexOfSelectedItem) [bar performSelectItemAtIndex:index];
+  [self scheduleTabBarSynchronization];
+}
+- (void)tabBarView:(AdwTabView *)tabs close:(AdwTabPage *)page
+{
+  GSTabBar *bar=g_object_get_data(G_OBJECT(tabs),"appkit-view");
+  GSTabBarItem *item=g_object_get_data(G_OBJECT(page),"appkit-tab-item");
+  NSUInteger index=_invalidated?NSNotFound:[bar indexOfItem:item];
+  if(index!=NSNotFound) [bar performCloseItemAtIndex:index];
+  // Libadwaita waits for an answer; the page goes once its item has gone.
+  adw_tab_view_close_page_finish(tabs,page,[bar indexOfItem:item]==NSNotFound);
+  [self scheduleTabBarSynchronization];
+}
+- (void)tabBarView:(AdwTabView *)tabs reordered:(AdwTabPage *)page to:(int)position
+{
+  if(_invalidated) return;
+  GSTabBar *bar=g_object_get_data(G_OBJECT(tabs),"appkit-view");
+  NSUInteger from=[bar indexOfItem:g_object_get_data(G_OBJECT(page),"appkit-tab-item")];
+  // A bar that doesn't allow reordering puts the tab back.
+  if(bar.allowsReordering && from!=NSNotFound && from!=(NSUInteger)position)
+    [bar performMoveItemAtIndex:from toIndex:position];
+  [self scheduleTabBarSynchronization];
+}
+- (void)tabBarAdd:(GtkWidget *)button
+{
+  if(_invalidated) return;
+  GSTabBar *bar=g_object_get_data(G_OBJECT(g_object_get_data(G_OBJECT(button),"appkit-tab-bar")),"appkit-view");
+  [bar performAdd];
+  [self scheduleTabBarSynchronization];
+}
+- (void)tabBar:(GtkWidget *)tabBar pressed:(GtkGesture *)gesture x:(double)x y:(double)y
+{
+  if(_invalidated) return;
+  GSTabBar *bar=g_object_get_data(G_OBJECT(tabBar),"appkit-view");
+  AdwTabPage *page=tabBarPageAt(tabBar,x,y);
+  NSUInteger index=page?[bar indexOfItem:g_object_get_data(G_OBJECT(page),"appkit-tab-item")]:NSNotFound;
+  if(index==NSNotFound) return;
+  gtk_gesture_set_state(gesture,GTK_EVENT_SEQUENCE_CLAIMED);
+  NSMenu *menu=[bar menuForItemAtIndex:index];
+  GdkRectangle rect={(int)x,(int)y,1,1};
+  if(menu && !GTK4AdwaitaShowMenuAtWidget(menu,tabBar,&rect))
+    [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:bar];
+  [self scheduleTabBarSynchronization];
 }
 - (void)tabChanged:(GtkWidget *)stack
 {
