@@ -861,6 +861,36 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
   return YES;
 }
 
+static NSMenuView *hostedMenuView(NSView *decoration)
+{
+  for (NSView *view in decoration.subviews)
+    if ([view isKindOfClass:[NSMenuView class]]) return (NSMenuView *)view;
+  return nil;
+}
+- (void)setNativeMainMenu:(NSMenu *)menu
+{
+  if (!_host) return;
+  if (!menu) {
+    if (_mainMenuBar) {
+      GtkWidget *bar = GTK4AdwaitaMainMenuBarWidget(_mainMenuBar);
+      gtk_overlay_remove_overlay(GTK_OVERLAY(gtk_widget_get_parent(bar)), bar);
+      [_mainMenuBar release]; _mainMenuBar = nil;
+    }
+    return;
+  }
+  if (!_mainMenuBar) {
+    _mainMenuBar = GTK4AdwaitaMainMenuBarNew();
+    GtkWidget *bar = GTK4AdwaitaMainMenuBarWidget(_mainMenuBar);
+    // AppKit keeps laying out its menu view below the header bar, sized to
+    // GTK's menu bar height. The native bar covers that strip.
+    gtk_widget_set_valign(bar, GTK_ALIGN_START);
+    gtk_widget_set_halign(bar, GTK_ALIGN_FILL);
+    AdwToolbarView *toolbar = ADW_TOOLBAR_VIEW(adw_window_get_content(ADW_WINDOW(_host)));
+    gtk_overlay_add_overlay(GTK_OVERLAY(adw_toolbar_view_get_content(toolbar)), bar);
+  }
+  GTK4AdwaitaMainMenuBarSetMenu(_mainMenuBar, menu);
+  [hostedMenuView(self) setHidden:YES];
+}
 - (BOOL)orderNativeWindow:(NSInteger)place relativeTo:(NSInteger)other
 {
   if (!_windowNumber || !_host) return NO;
@@ -1016,6 +1046,7 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
   [_nativeControls release];
   [_hostTimer invalidate];
   [_toolbarSignature release];
+  [_mainMenuBar release];
   for (GTK4AdwaitaView *bridge in _toolbarSelectionBridges) [bridge invalidate];
   [_toolbarSelectionBridges release];
   if (_host) {

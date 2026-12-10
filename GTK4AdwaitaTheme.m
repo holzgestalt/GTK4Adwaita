@@ -94,6 +94,10 @@ static void addResponse(AdwAlertDialog *dialog, NSInteger value, NSString *label
   adw_alert_dialog_set_response_appearance(dialog, identifier, appearance);
 }
 
+@interface NSWindow (GTK4AdwaitaMenuPrivate)
+- (GSWindowDecorationView *)windowView;
+@end
+
 @implementation GTK4AdwaitaTheme
 // GTK marks default actions with its native suggested-action style. The
 // inherited GNUstep return-arrow bitmap is not part of the button content.
@@ -583,6 +587,15 @@ static void setNativeColors(NSColorList *list, GtkWidget *widget)
       return [NSColor colorWithCalibratedRed:color.red green:color.green blue:color.blue alpha:color.alpha];
   }
   return [super colorNamed:name state:state];
+}
+// AppKit still lays out its in-window menu; windows with an Adwaita header
+// show a native GTK menu bar over it.
+- (void)setMenu:(NSMenu *)menu forWindow:(NSWindow *)window
+{
+  [super setMenu:menu forWindow:window];
+  GSWindowDecorationView *view = [window windowView];
+  if (_available && [view isKindOfClass:[GTK4AdwaitaWindowDecorationView class]])
+    [(GTK4AdwaitaWindowDecorationView *)view setNativeMainMenu:[window menu]];
 }
 - (BOOL)trackMenuView:(NSMenuView *)view withEvent:(NSEvent *)event
 {

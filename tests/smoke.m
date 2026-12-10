@@ -92,6 +92,59 @@ static void checkMenuLayout(NSWindow *window, GTK4AdwaitaWindowDecorationView *d
             @"AppKit content starts below the menu without a gap or overlap");
 }
 
+static void checkNativeMenuBar(NSWindow *window, GTK4AdwaitaWindowDecorationView *decoration,
+                               SmokeTarget *target)
+{
+  NSMenuView *menuView = nil;
+  for (NSView *child in decoration.subviews)
+    if ([child isKindOfClass:[NSMenuView class]]) menuView = (NSMenuView *)child;
+  NSCAssert([menuView isHidden], @"AppKit keeps its menu strip but does not draw it");
+  NSCAssert(decoration->_mainMenuBar, @"the window has a native menu bar");
+  GtkWidget *bar = GTK4AdwaitaMainMenuBarWidget(decoration->_mainMenuBar);
+  NSCAssert(GTK_IS_POPOVER_MENU_BAR(bar) && gtk_widget_get_mapped(bar), @"GTK shows the menu bar");
+  graphene_rect_t body, strip;
+  NSCAssert(gtk_widget_compute_bounds(decoration->_nativeContent, decoration->_host, &body)
+            && gtk_widget_compute_bounds(bar, decoration->_host, &strip), @"GTK allocated the menu bar");
+  CGFloat scale = [window userSpaceScaleFactor] / gtk_widget_get_scale_factor(decoration->_host);
+  NSCAssert(fabs(strip.origin.y - body.origin.y) < 1 && fabs(strip.size.height - NSHeight(menuView.frame) * scale) < 1
+            && fabs(strip.size.width - body.size.width) < 1,
+            @"the GTK menu bar covers AppKit's menu strip (GTK %.1f+%.1f, AppKit %.1f+%.1f)",
+            strip.origin.y, strip.size.height, body.origin.y, NSHeight(menuView.frame) * scale);
+  target.selected = NO;
+  NSCAssert(gtk_widget_activate_action(bar, "native.item0", NULL), @"GTK dispatched the menu bar action");
+  for (int i = 0; i < 100 && !target.selected; i++) pumpEvents();
+  NSCAssert(target.selected, @"menu bar selection reached the AppKit target");
+
+  GMenuModel *model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar));
+  NSMenu *menubar = [window menu];
+  NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+  [edit addItemWithTitle:@"Undo" action:NULL keyEquivalent:@"z"];
+  [[menubar addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:edit];
+  [edit release];
+  [[GSTheme theme] updateAllWindowsWithMenu:menubar];
+  for (int i = 0; i < 20; i++) pumpEvents();
+  GMenuModel *changed = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar));
+  NSCAssert(changed != model && g_menu_model_get_n_items(changed) == 2, @"the menu bar follows menu changes");
+  [menubar removeItemAtIndex:1];
+
+  // Plain top-level items, like AppKit's Hide and Quit, join the first menu.
+  [[menubar addItemWithTitle:@"Quit" action:@selector(select:) keyEquivalent:@"q"] setTarget:target];
+  [[GSTheme theme] updateAllWindowsWithMenu:menubar];
+  for (int i = 0; i < 20; i++) pumpEvents();
+  model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar));
+  GMenuModel *first = g_menu_model_get_item_link(model, 0, G_MENU_LINK_SUBMENU);
+  NSCAssert(g_menu_model_get_n_items(model) == 1 && first && g_menu_model_get_n_items(first) == 2,
+            @"Quit is a section at the end of the first menu");
+  g_object_unref(first);
+  target.selected = NO;
+  NSCAssert(gtk_widget_activate_action(bar, "native.item1", NULL), @"GTK dispatched Quit");
+  for (int i = 0; i < 100 && !target.selected; i++) pumpEvents();
+  NSCAssert(target.selected, @"Quit reached the AppKit target");
+  [menubar removeItemAtIndex:1];
+  [[GSTheme theme] updateAllWindowsWithMenu:menubar];
+  for (int i = 0; i < 20; i++) pumpEvents();
+}
+
 static void checkToolbarOverflow(NSWindow *window, GTK4AdwaitaWindowDecorationView *decoration,
                                  SmokeTarget *target)
 {
@@ -149,8 +202,12 @@ int main(void)
     NSButton *button = [[NSButton alloc] initWithFrame:NSMakeRect(20, 20, 120, 32)];
     [button setTitle:@"Native control"];
     [[window contentView] addSubview:button];
+    SmokeTarget *target = [SmokeTarget new];
     NSMenu *menubar = [[NSMenu alloc] initWithTitle:@"Menubar"];
-    [menubar addItemWithTitle:@"File" action:NULL keyEquivalent:@""];
+    NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
+    [[fileMenu addItemWithTitle:@"Select" action:@selector(select:) keyEquivalent:@""] setTarget:target];
+    [[menubar addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:fileMenu];
+    [fileMenu release];
     [window setMenu:menubar];
     [menubar release];
     GTK4AdwaitaWindowDecorationView *decoration = (id)[[window contentView] superview];
@@ -196,8 +253,9 @@ int main(void)
     for (int i = 0; i < 100 && gtk_widget_get_height(decoration->_header) >= 84; i++) pumpEvents();
     pumpEvents();
     checkMenuLayout(window, decoration);
+    checkNativeMenuBar(window, decoration, target);
+    target.selected = NO;
 
-    SmokeTarget *target = [SmokeTarget new];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Smoke menu"];
     id<NSMenuItem> item = [menu addItemWithTitle:@"Select" action:@selector(select:) keyEquivalent:@""];
     [item setTarget:target];

@@ -28,6 +28,7 @@ GtkWidget *GTK4AdwaitaWindowContent(GtkWindow *host);
   CGFloat _toolbarSearchHeight;
   GtkWidget *_nativeToolbarSelections;
   GtkWidget *_toolbarOverflow;
+  id _mainMenuBar;
   NSArray *_toolbarSignature;
   NSMutableArray *_toolbarSelectionBridges;
   CGFloat _toolbarExtraHeight;
@@ -46,4 +47,7 @@ GtkWidget *GTK4AdwaitaWindowContent(GtkWindow *host);
   NSSize _nativeMinSize;
 }
 - (void)synchronizeNativeWindow:(id)sender;
+/** Shows menu as a native GTK menu bar over the strip AppKit reserves for
+ * its in-window menu, or removes it when menu is nil. */
+- (void)setNativeMainMenu:(NSMenu *)menu;
 @end
