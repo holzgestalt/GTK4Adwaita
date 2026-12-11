@@ -34,6 +34,14 @@ env -u DISPLAY GDK_BACKEND=wayland /path/to/MyApp -GSBackend wayland
 The compositor controls window placement and stacking. The theme shares
 GTK4Wayland's single monitor scale for AppKit layout.
 
+## Auto Layout
+
+Containers with Auto Layout constraints are solved by libs-gui's Cassowary
+solver in the theme's own GTK layout manager, because GtkConstraintLayout in
+GTK 4.18 keeps stale layouts once a soft constraint has been removed. Set
+`GTK4_ADWAITA_GTK_CONSTRAINT_LAYOUT=1` to use GtkConstraintLayout instead,
+for example to compare the two.
+
 ## Smoke test
 
 With the named Wayland backend installed and the GNUstep build environment
