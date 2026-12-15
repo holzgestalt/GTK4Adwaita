@@ -3,23 +3,32 @@
 These are toolchain capabilities, not application target/source declarations.
 """
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
 SOURCES = [ROOT / 'FontToolsPlatform.m']
 REPLACED_FRAMEWORKS = {'Sparkle': 'macOS updater is disabled in GNUstep source builds',
-                       'WebKit': 'specification links use the installed GTK browser-link adapter'}
+                       'WebKit': 'using the GTK4Adwaita web view adapter'}
 
 
 def compiler_flags():
-    import shlex
     return ['-I' + str(ROOT), '-include', str(ROOT / 'FontToolsPlatform.h'),
             *shlex.split(subprocess.check_output(['pkg-config', '--cflags', 'gtk4'], text=True))]
 
 
 def link_flags():
     return ['-lz', '-ldispatch']
+
+
+def framework_flags(frameworks):
+    package = 'webkitgtk-6.0'
+    if 'WebKit' not in frameworks or subprocess.run(['pkg-config', '--exists', package]).returncode:
+        return [], []
+    cflags = shlex.split(subprocess.check_output(['pkg-config', '--cflags', package], text=True))
+    libs = shlex.split(subprocess.check_output(['pkg-config', '--libs', package], text=True))
+    return ['-DGTK4_NATIVE_WEBKIT', *cflags], libs
 
 
 def build_inputs():
