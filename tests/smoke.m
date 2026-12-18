@@ -227,6 +227,17 @@ int main(void)
     GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(host));
     NSCAssert(gdk_wayland_surface_get_wl_surface(surface) != NULL, @"host owns a Wayland surface");
     NSCAssert(GTK4AdwaitaWidgetForView(button) != NULL, @"native GTK control is hosted");
+    GtkWidget *nativeButton = GTK4AdwaitaWidgetForView(button);
+    button.borderShape = NSControlBorderShapeCircle;
+    [decoration synchronizeNativeWindow:nil];
+    NSCAssert(GTK4AdwaitaWidgetForView(button) == nativeButton
+      && gtk_widget_has_css_class(nativeButton, "circular"), @"a circle uses the native circular style");
+    button.borderShape = NSControlBorderShapeCapsule;
+    [decoration synchronizeNativeWindow:nil];
+    NSCAssert(gtk_widget_has_css_class(nativeButton, "pill")
+      && !gtk_widget_has_css_class(nativeButton, "circular"), @"a capsule uses the native pill style");
+    button.borderShape = NSControlBorderShapeAutomatic;
+    [decoration synchronizeNativeWindow:nil];
     checkMenuLayout(window, decoration);
 
     // Restoring a document can replace the AppKit content geometry while the

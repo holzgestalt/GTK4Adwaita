@@ -8,6 +8,7 @@
 #import "GTK4AdwaitaWindow.h"
 #import "GTK4AdwaitaTable.h"
 #import "GTK4AdwaitaImages.h"
+#import "GTK4AdwaitaView.h"
 #include <adwaita.h>
 #include <gdk/wayland/gdkwayland.h>
 
@@ -482,6 +483,15 @@ static void setNativeColors(NSColorList *list, GtkWidget *widget)
       state == GSThemeHighlightedFirstResponderState ||
       state == GSThemeSelectedFirstResponderState)
     flags |= GTK_STATE_FLAG_FOCUSED | GTK_STATE_FLAG_FOCUS_VISIBLE;
+  NSControlBorderShape shape = NSControlBorderShapeAutomatic;
+  if ([view isKindOfClass:[NSButton class]] && [(NSButton *)view cell] == cell)
+    shape = [(NSButton *)view borderShape];
+  if (shape == NSControlBorderShapeCircle) {
+    CGFloat diameter = MIN(NSWidth(frame), NSHeight(frame));
+    frame = NSMakeRect(NSMidX(frame) - diameter / 2,
+                       NSMidY(frame) - diameter / 2, diameter, diameter);
+  }
+  if (_renderer.button) GTK4AdwaitaApplyButtonBorderShape(_renderer.button, style, shape);
   if (![self paintWidget:_renderer.button state:flags frame:frame view:view])
     [super drawButton:frame in:cell view:view style:style state:state];
 }
