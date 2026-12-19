@@ -209,6 +209,11 @@ static void addResponse(AdwAlertDialog *dialog, NSInteger value, NSString *label
   }
   return self;
 }
+// AdwTabBar, dialogs and the window host need GDK's Wayland display.
++ (NSString *)defaultBackendName
+{
+  return @"wayland";
+}
 - (void)initializeNativeBackend
 {
   if (!_backendInitializationPending || !GSCurrentServer()) return;
@@ -577,8 +582,10 @@ static void setNativeColors(NSColorList *list, GtkWidget *widget)
 
 - (BOOL)handlesTextFieldCell:(NSTextFieldCell *)cell
 {
-  return _available && [cell isBezeled] && [cell drawsBackground] &&
-    [[cell backgroundColor] isEqual:[NSColor textBackgroundColor]];
+  // AppKit draws a bezeled field's bezel whether or not it draws its
+  // background; only a custom background color needs GNUstep's drawing.
+  return _available && [cell isBezeled] && (![cell drawsBackground] ||
+    [[cell backgroundColor] isEqual:[NSColor textBackgroundColor]]);
 }
 
 - (NSRect)textFieldContentRectForCell:(NSTextFieldCell *)cell frame:(NSRect)frame
