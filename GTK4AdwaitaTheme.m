@@ -3,6 +3,7 @@
 #import <GNUstepGUI/GSDisplayServer.h>
 #import <GNUstepGUI/GSNativeView.h>
 #import "GTK4Renderer.h"
+#include <locale.h>
 #import "GTK4AdwaitaMenu.h"
 #import "GTK4AdwaitaFilePanel.h"
 #import "GTK4AdwaitaWindow.h"
@@ -217,7 +218,12 @@ static void addResponse(AdwAlertDialog *dialog, NSInteger value, NSString *label
     if (!g_get_prgname())
       g_set_prgname([[[NSProcessInfo processInfo] processName] UTF8String]);
     if (!gdk_display_get_default()) gdk_set_allowed_backends("wayland");
-    if (gtk_init_check() && GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())) {
+    BOOL initialized = gtk_init_check();
+    // gtk_init sets every locale category from the environment. GNUstep reads
+    // and writes numbers, as in property lists, with C's decimal point: keep
+    // LC_NUMERIC at "C", or a German locale saves 0.5 as "0,5" and reads 0.
+    setlocale(LC_NUMERIC, "C");
+    if (initialized && GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())) {
       adw_init();
       _available = gtk4_renderer_init(&_renderer);
     }
