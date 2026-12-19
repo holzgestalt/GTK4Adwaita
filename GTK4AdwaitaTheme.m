@@ -99,6 +99,42 @@ static void addResponse(AdwAlertDialog *dialog, NSInteger value, NSString *label
 - (GSWindowDecorationView *)windowView;
 @end
 
+/* A switch or radio image drawn as GTK's check or radio indicator, for the
+ * check boxes and radio buttons that AppKit draws itself. */
+@interface GTK4AdwaitaIndicatorRep : NSImageRep
+{
+  GtkWidget *_indicator;   // the renderer's; not retained
+  GtkStateFlags _state;
+}
+- (id)initWithIndicator:(GtkWidget *)indicator state:(GtkStateFlags)state size:(NSSize)size;
+@end
+
+@interface GTK4AdwaitaTheme (Indicators)
+- (BOOL)paintWidget:(GtkWidget *)widget state:(GtkStateFlags)state
+             frame:(NSRect)frame view:(NSView *)view;
+@end
+
+@implementation GTK4AdwaitaIndicatorRep
+- (id)initWithIndicator:(GtkWidget *)indicator state:(GtkStateFlags)state size:(NSSize)size
+{
+  if ((self = [super init])) {
+    _indicator = indicator; _state = state;
+    [self setSize:size];
+    [self setAlpha:YES];
+    [self setColorSpaceName:NSDeviceRGBColorSpace];
+  }
+  return self;
+}
+- (BOOL)draw
+{
+  GSTheme *theme = [GSTheme theme];
+  if (![theme isKindOfClass:[GTK4AdwaitaTheme class]]) return NO;
+  NSSize size = [self size];
+  return [(GTK4AdwaitaTheme *)theme paintWidget:_indicator state:_state
+    frame:NSMakeRect(0, 0, size.width, size.height) view:[NSView focusView]];
+}
+@end
+
 @implementation GTK4AdwaitaTheme
 // GTK marks default actions with its native suggested-action style. The
 // inherited GNUstep return-arrow bitmap is not part of the button content.
@@ -201,12 +237,44 @@ static void addResponse(AdwAlertDialog *dialog, NSInteger value, NSString *label
 - (void)activate
 {
   [super activate];
-  if(_available) GTK4AdwaitaInstallTemplateImages();
+  if(_available) {
+    GTK4AdwaitaInstallTemplateImages();
+    [self installIndicatorImages];
+  }
   _desktopScale=GSCurrentServer() ? [[NSScreen mainScreen] userSpaceScaleFactor] : 0;
   if (_available && !_desktopTimer) {
     _desktopTimer=[NSTimer timerWithTimeInterval:0.25 target:self
       selector:@selector(synchronizeDesktopScale:) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:_desktopTimer forMode:NSRunLoopCommonModes];
+  }
+}
+/* AppKit's switch and radio images become GTK's indicators. Each named image
+ * keeps its identity, which NSButtonCell compares, and gets the indicator in
+ * place of its bitmap. Deactivating the theme reloads the bitmaps. */
+- (void)installIndicatorImages
+{
+  static const struct { NSString *name; BOOL radio; GtkStateFlags state; } images[] = {
+    { @"GSSwitch", NO, 0 },
+    { @"GSSwitchSelected", NO, GTK_STATE_FLAG_CHECKED },
+    { @"GSSwitchMixed", NO, GTK_STATE_FLAG_INCONSISTENT },
+    { @"GSRadio", YES, 0 },
+    { @"GSRadioSelected", YES, GTK_STATE_FLAG_CHECKED },
+  };
+  for (NSUInteger i = 0; i < sizeof(images) / sizeof(images[0]); i++) {
+    GtkWidget *indicator = images[i].radio ? _renderer.radio : _renderer.check;
+    NSImage *image = [NSImage imageNamed:images[i].name];
+    if (!indicator || !image) continue;
+    int width = 0, height = 0;
+    gtk_widget_measure(indicator, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &width, NULL, NULL);
+    gtk_widget_measure(indicator, GTK_ORIENTATION_VERTICAL, -1, NULL, &height, NULL, NULL);
+    NSSize size = NSMakeSize(MAX(width, 14), MAX(height, 14));
+    GTK4AdwaitaIndicatorRep *rep = [[GTK4AdwaitaIndicatorRep alloc]
+      initWithIndicator:indicator state:images[i].state size:size];
+    for (NSImageRep *old in [[[image representations] copy] autorelease])
+      [image removeRepresentation:old];
+    [image addRepresentation:rep];
+    [image setSize:size];
+    [rep release];
   }
 }
 - (void)synchronizeDesktopScale:(id)sender
