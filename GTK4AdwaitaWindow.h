@@ -42,6 +42,7 @@ GtkWidget *GTK4AdwaitaWindowContent(GtkWindow *host);
   BOOL _wantedVisible;
   NSSize _lastHostSize;
   NSSize _requestedHostSize;
+  NSPoint _requestedOrigin;
   gint64 _sizeRequestTime;
   gint64 _nextSizeRequest;
   NSSize _nativeMinSize;

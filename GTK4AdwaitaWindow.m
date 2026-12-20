@@ -839,14 +839,27 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
   gtk_style_context_get_padding(gtk_widget_get_style_context(_host), &padding);
   int width = MAX(1, lround(frame.size.width / scale));
   int height = MAX(1, lround(frame.size.height / scale));
-  gtk_window_set_default_size(GTK_WINDOW(_host),
-    width + border.left + border.right + padding.left + padding.right,
-    height + border.top + border.bottom + padding.top + padding.bottom);
-  if (gtk_widget_get_mapped(_host) && !NSEqualSizes(old.size, frame.size)) {
-    _requestedHostSize = NSMakeSize(width, height);
-    _sizeRequestTime = g_get_monotonic_time();
-    _nextSizeRequest = _sizeRequestTime + 50 * G_TIME_SPAN_MILLISECOND;
-    requestHostSize(GTK_WINDOW(_host));
+  BOOL mapped = gtk_widget_get_mapped(_host);
+  BOOL sizeChanged = !NSEqualSizes(old.size, frame.size);
+  if (!mapped || sizeChanged) {
+    NSSize requested = NSMakeSize(width, height);
+    if (!mapped || !NSEqualSizes(_requestedHostSize, requested)) {
+      gtk_window_set_default_size(GTK_WINDOW(_host),
+        width + border.left + border.right + padding.left + padding.right,
+        height + border.top + border.bottom + padding.top + padding.bottom);
+      if (mapped) {
+        _requestedHostSize = requested;
+        _sizeRequestTime = g_get_monotonic_time();
+        _nextSizeRequest = _sizeRequestTime + 50 * G_TIME_SPAN_MILLISECOND;
+        requestHostSize(GTK_WINDOW(_host));
+      }
+    }
+    if (mapped) {
+      _requestedOrigin = frame.origin;
+      // Wayland size requests are asynchronous. Only resize the AppKit
+      // backing when GTK actually changes the host allocation.
+      return YES;
+    }
   }
   // Keep AppKit's backing size and virtual frame for layout and coordinate
   // conversion. The compositor decides where the visible GTK surface goes.
@@ -1001,10 +1014,14 @@ static NSMenuView *hostedMenuView(NSView *decoration)
     }
     NSRect frame = [window frame];
     NSSize hostSize = NSMakeSize(gtk_widget_get_width(_host), gtk_widget_get_height(_host));
+    NSSize backingSize = NSMakeSize(hostSize.width * scale, hostSize.height * scale);
     if (_requestedHostSize.width > 0) {
       gint64 now = g_get_monotonic_time();
-      if (NSEqualSizes(_requestedHostSize, hostSize) ||
+      BOOL accepted = NSEqualSizes(_requestedHostSize, hostSize);
+      BOOL hostChanged = _lastHostSize.width > 0 && !NSEqualSizes(_lastHostSize, backingSize);
+      if (accepted || hostChanged ||
           now - _sizeRequestTime >= 300 * G_TIME_SPAN_MILLISECOND) {
+        if (accepted) frame.origin = _requestedOrigin;
         _requestedHostSize = NSZeroSize;
         _lastHostSize = NSZeroSize;
       } else if (now >= _nextSizeRequest) {
@@ -1014,7 +1031,6 @@ static NSMenuView *hostedMenuView(NSView *decoration)
         requestHostSize(GTK_WINDOW(_host));
       }
     }
-    NSSize backingSize = NSMakeSize(hostSize.width * scale, hostSize.height * scale);
     if (_requestedHostSize.width <= 0 && backingSize.width > 0 && backingSize.height > 0 &&
         !NSEqualSizes(_lastHostSize, backingSize)) {
       _lastHostSize = backingSize;
