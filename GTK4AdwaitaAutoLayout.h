@@ -15,6 +15,8 @@
  * functions below forward to it.
  */
 GtkLayoutManager *GTK4AdwaitaAutoLayoutNew(void);
+/* Whether GTK4AdwaitaAutoLayoutNew() returns this manager, not GtkConstraintLayout. */
+gboolean GTK4AdwaitaAutoLayoutIsNative(void);
 /* Both take ownership of the object, like gtk_constraint_layout_add_*(). */
 void GTK4AdwaitaAutoLayoutAddConstraint(GtkLayoutManager *manager, GtkConstraint *constraint);
 void GTK4AdwaitaAutoLayoutAddGuide(GtkLayoutManager *manager, GtkConstraintGuide *guide);

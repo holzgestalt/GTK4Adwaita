@@ -346,9 +346,14 @@ static void gtk4_adwaita_auto_layout_init(GTK4AdwaitaAutoLayout *self)
   self->guides=g_ptr_array_new_with_free_func(g_object_unref);
 }
 
+gboolean GTK4AdwaitaAutoLayoutIsNative(void)
+{
+  return solverAvailable() && !g_getenv("GTK4_ADWAITA_GTK_CONSTRAINT_LAYOUT");
+}
+
 GtkLayoutManager *GTK4AdwaitaAutoLayoutNew(void)
 {
-  if(!solverAvailable() || g_getenv("GTK4_ADWAITA_GTK_CONSTRAINT_LAYOUT")) return gtk_constraint_layout_new();
+  if(!GTK4AdwaitaAutoLayoutIsNative()) return gtk_constraint_layout_new();
   return g_object_new(gtk4_adwaita_auto_layout_get_type(),NULL);
 }
 

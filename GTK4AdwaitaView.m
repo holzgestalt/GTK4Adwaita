@@ -887,13 +887,14 @@ static NSArray *structure(NSView *view)
   return @[];
 }
 
-/* NSSplitView sizes its panes itself, within its own and its delegate's
-   limits; it never asks a pane's content for a minimum. The slot reports
-   those limits (its size request) and gives the content whatever the divider
-   leaves. GTK 4.18's shared constraint solver can also report a container's
-   current size as its minimum once its objective is corrupted (removing a
-   soft constraint adds its error terms to the objective again instead of
-   subtracting them), which would lock the divider where it is. */
+/* NSSplitView sizes its panes within its own and its delegate's limits (the
+   slot's size request), and, as in Cocoa, within the required constraints
+   of the pane's content: they limit the divider and the window. GTK 4.18's
+   shared constraint solver can report a container's current size as its
+   minimum once its objective is corrupted (removing a soft constraint adds
+   its error terms to the objective again instead of subtracting them), which
+   would lock the divider where it is; with that fallback layout the slot
+   leaves the content's minimum out. */
 typedef struct { GtkWidget parent; } GSSplitPaneSlot;
 typedef struct { GtkWidgetClass parent; } GSSplitPaneSlotClass;
 G_DEFINE_TYPE(GSSplitPaneSlot, gs_split_pane_slot, GTK_TYPE_WIDGET)
@@ -909,7 +910,8 @@ static void slotMeasure(GtkWidget *widget,GtkOrientation orientation,int forSize
   *minimum=0; *natural=0;
   GtkWidget *child=gtk_widget_get_first_child(widget);
   if (child && gtk_widget_should_layout(child))
-    gtk_widget_measure(child,orientation,forSize,NULL,natural,NULL,NULL);
+    gtk_widget_measure(child,orientation,forSize,
+      GTK4AdwaitaAutoLayoutIsNative()?minimum:NULL,natural,NULL,NULL);
 }
 static void slotAllocate(GtkWidget *widget,int width,int height,int baseline)
 {
