@@ -34,6 +34,14 @@ env -u DISPLAY GDK_BACKEND=wayland /path/to/MyApp -GSBackend wayland
 The compositor controls window placement and stacking. The theme shares
 GTK4Wayland's single monitor scale for AppKit layout.
 
+## Cross toolchains
+
+`GNUSTEP_THEME_DEBIAN_PACKAGES` and `GNUSTEP_THEME_FEDORA_PACKAGES` in the
+GNUmakefile name the packages this theme needs besides GNUstep's:
+libadwaita's. ProjectCenter's `make-toolchain.sh` adds them to a cross
+toolchain's sysroot, and its container image installs them, when the theme
+is built there.
+
 ## Auto Layout
 
 Containers with Auto Layout constraints are solved by libs-gui's Cassowary
