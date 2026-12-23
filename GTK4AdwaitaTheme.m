@@ -10,6 +10,7 @@
 #import "GTK4AdwaitaTable.h"
 #import "GTK4AdwaitaImages.h"
 #import "GTK4AdwaitaView.h"
+#import "GTK4AdwaitaSnapshot.h"
 #include <adwaita.h>
 #include <gdk/wayland/gdkwayland.h>
 
@@ -253,6 +254,7 @@ static NSString *applicationID(void)
     if (initialized && GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())) {
       adw_init();
       _available = gtk4_renderer_init(&_renderer);
+      GTK4AdwaitaInstallSnapshotHook();
     }
   }
   if (!_available) NSLog(@"GTK4Adwaita: GTK could not connect to the display; using GNUstep drawing.");

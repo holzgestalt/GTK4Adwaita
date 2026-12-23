@@ -1,7 +1,7 @@
 # Native GTK code stays in this provider; build support comes from libs-gui.
 GNUSTEP_THEME_NAME = GTK4Adwaita
 GNUSTEP_THEME_OBJC_FILES = GTK4AdwaitaTheme.m GTK4AdwaitaMenu.m GTK4AdwaitaFilePanel.m GTK4AdwaitaWindow.m GTK4AdwaitaView.m GTK4AdwaitaTable.m GTK4AdwaitaControls.m GTK4AdwaitaClip.m GTK4AdwaitaCustomView.m GTK4AdwaitaAutoLayout.m GTK4AdwaitaStepper.m GTK4AdwaitaImages.m
-GNUSTEP_THEME_C_FILES = GTK4Renderer.c
+GNUSTEP_THEME_C_FILES = GTK4Renderer.c GTK4AdwaitaSnapshot.c
 GNUSTEP_THEME_ENTRY_SOURCE = GTK4AdwaitaEntry.m
 GNUSTEP_THEME_DEPENDENCIES = Classic
 GNUSTEP_THEME_EXTRA_LIBS = $(shell pkg-config --libs gtk4-wayland 'libadwaita-1 >= 1.5')

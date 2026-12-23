@@ -42,6 +42,23 @@ GTK 4.18 keeps stale layouts once a soft constraint has been removed. Set
 `GTK4_ADWAITA_GTK_CONSTRAINT_LAYOUT=1` to use GtkConstraintLayout instead,
 for example to compare the two.
 
+## Window snapshots
+
+To see the application's windows as GTK draws them, without screen capture
+(which GNOME doesn't allow other programs), start the application with
+`GTK4_ADWAITA_SNAPSHOT_DIR` set to a folder and send it `SIGUSR1`:
+
+```sh
+GTK4_ADWAITA_SNAPSHOT_DIR=/tmp/snapshots /path/to/MyApp &
+kill -USR1 $!
+```
+
+Each visible window is saved as `window-N.png`, at the display's scale, and
+`windows.txt` lists them: file, size in points, `active` for the focused
+window, and title. `windows.txt` is written last, so wait for it; each
+snapshot replaces the previous one. Without the variable, the theme leaves
+`SIGUSR1` alone.
+
 ## Smoke test
 
 With the named Wayland backend installed and the GNUstep build environment
