@@ -115,6 +115,27 @@ static void addResponse(AdwAlertDialog *dialog, NSInteger value, NSString *label
              frame:(NSRect)frame view:(NSView *)view;
 @end
 
+
+/* The Wayland app ID of the application's windows, the same as the GNUstep
+ * backend's: the main bundle's CFBundleIdentifier, else the process name, with
+ * every character but A-Za-z0-9._- replaced by an underscore. GNOME Shell
+ * takes a window's icon from the desktop entry <app ID>.desktop. */
+static NSString *applicationID(void)
+{
+  NSString *name = [[NSBundle mainBundle] bundleIdentifier];
+  NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+    @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"];
+  NSMutableString *identifier;
+  NSUInteger i;
+
+  if ([name length] == 0) name = [[NSProcessInfo processInfo] processName];
+  identifier = [NSMutableString stringWithString:name];
+  for (i = 0; i < [identifier length]; i++)
+    if (![allowed characterIsMember:[identifier characterAtIndex:i]])
+      [identifier replaceCharactersInRange:NSMakeRange(i, 1) withString:@"_"];
+  return identifier;
+}
+
 @implementation GTK4AdwaitaIndicatorRep
 - (id)initWithIndicator:(GtkWidget *)indicator state:(GtkStateFlags)state size:(NSSize)size
 {
@@ -219,9 +240,10 @@ static void addResponse(AdwAlertDialog *dialog, NSInteger value, NSString *label
   if (!_backendInitializationPending || !GSCurrentServer()) return;
   _backendInitializationPending = NO;
   if ([GSCurrentServer() isKindOfClass:NSClassFromString(@"WaylandServer")]) {
-    // GTK uses the GLib program name as the Wayland app ID for these windows.
+    // GTK uses the GLib program name as the Wayland app ID for these windows:
+    // the same one as the GNUstep windows, so that they share the icon.
     if (!g_get_prgname())
-      g_set_prgname([[[NSProcessInfo processInfo] processName] UTF8String]);
+      g_set_prgname([applicationID() UTF8String]);
     if (!gdk_display_get_default()) gdk_set_allowed_backends("wayland");
     BOOL initialized = gtk_init_check();
     // gtk_init sets every locale category from the environment. GNUstep reads
