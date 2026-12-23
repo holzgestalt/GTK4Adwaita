@@ -40,6 +40,13 @@ GtkWidget *GTK4AdwaitaWindowContent(GtkWindow *host);
   int _windowNumber;
   BOOL _placing;
   BOOL _wantedVisible;
+  // A newly shown host stays transparent until AppKit has taken the size
+  // the compositor gave it and its layout has settled, so its first visible
+  // frame shows the final layout.
+  BOOL _awaitingHostSize;
+  gint64 _shownTime;
+  gint64 _layoutChangeFrame, _layoutChangeTime;
+  NSArray *_shownLayout;
   NSSize _lastHostSize;
   NSSize _requestedHostSize;
   NSPoint _requestedOrigin;

@@ -806,6 +806,7 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
     [_hostTimer invalidate];
     _hostTimer = nil;
     _wantedVisible = NO;
+    _awaitingHostSize = NO;
     _lastHostSize = NSZeroSize;
     _requestedHostSize = NSZeroSize;
     _hasMenuBodyOffset = NO;
@@ -913,6 +914,16 @@ static NSMenuView *hostedMenuView(NSView *decoration)
     if (!owner && [NSApp modalWindow] == window && [NSApp mainWindow] != window) owner = [NSApp mainWindow];
     gtk_window_set_transient_for(GTK_WINDOW(_host), GTK4AdwaitaHostForWindow(owner));
     gtk_window_set_modal(GTK_WINDOW(_host), [NSApp modalWindow] == window || [window sheetParent] != nil);
+    if (!gtk_widget_get_visible(_host)) {
+      // GTK fits a new host to the screen and its decorations, so the
+      // compositor's size can differ from AppKit's frame: AppKit would lay
+      // out its content twice, visibly. Show the host once they agree.
+      _awaitingHostSize = YES;
+      _shownTime = g_get_monotonic_time();
+      _layoutChangeFrame = -1;
+      [_shownLayout release]; _shownLayout = nil;
+      gtk_widget_set_opacity(_host, 0);
+    }
     if (place == NSWindowAbove)
       gtk_window_present(GTK_WINDOW(_host));
     else
@@ -920,6 +931,7 @@ static NSMenuView *hostedMenuView(NSView *decoration)
     [self synchronizeNativeWindow:nil];
   } else {
     _requestedHostSize = NSZeroSize;
+    _awaitingHostSize = NO;
     gtk_widget_set_visible(_host, FALSE);
   }
   return YES;
@@ -957,6 +969,13 @@ static NSMenuView *hostedMenuView(NSView *decoration)
   /* Split-view tracking already runs AppKit's autodisplay performer. Commit
    * native geometry at that boundary instead of waiting for the host timer. */
   [self synchronizeNativeWindow:nil];
+}
+// The frames of the content view and the views near it: while a new window
+// is hidden, they tell when its layout has settled.
+static void collectLayout(NSView *view, NSMutableArray *out, int depth)
+{
+  [out addObject:[NSValue valueWithRect:view.frame]];
+  if (depth > 0) for (NSView *child in view.subviews) collectLayout(child, out, depth - 1);
 }
 - (void)synchronizeNativeWindow:(id)sender
 {
@@ -1002,9 +1021,6 @@ static NSMenuView *hostedMenuView(NSView *decoration)
         [nativeRects addObject:[NSValue valueWithRect:[peer hostRect]]];
     }
     if (!gtk_widget_get_mapped(_host)) return;
-    double alpha = [window alphaValue];
-    if (fabs(gtk_widget_get_opacity(_host) - alpha) > 0.001)
-      gtk_widget_set_opacity(_host, alpha);
     NSSize minSize = [window minSize];
     if (!NSEqualSizes(minSize, _nativeMinSize)) {
       GtkWidget *content = GTK4AdwaitaWindowContent(GTK_WINDOW(_host));
@@ -1015,6 +1031,31 @@ static NSMenuView *hostedMenuView(NSView *decoration)
     NSRect frame = [window frame];
     NSSize hostSize = NSMakeSize(gtk_widget_get_width(_host), gtk_widget_get_height(_host));
     NSSize backingSize = NSMakeSize(hostSize.width * scale, hostSize.height * scale);
+    // Show the host once AppKit has its size and the layout has stayed the
+    // same for a few GTK frames, or after a deadline.
+    if (_awaitingHostSize) {
+      NSMutableArray *layout = [NSMutableArray array];
+      if ([window contentView]) collectLayout([window contentView], layout, 3);
+      GdkFrameClock *clock = gtk_widget_get_frame_clock(_host);
+      gint64 counter = clock ? gdk_frame_clock_get_frame_counter(clock) : 0;
+      if (![layout isEqual:_shownLayout] || !NSEqualSizes(frame.size, backingSize) || backingSize.width <= 0) {
+        ASSIGN(_shownLayout, layout);
+        _layoutChangeFrame = counter;
+        _layoutChangeTime = g_get_monotonic_time();
+      }
+      // GTK draws frames only while something changes: a layout that stays
+      // for two frames, or for a while without any, has settled.
+      gint64 now = g_get_monotonic_time();
+      if ((_layoutChangeFrame >= 0 && (counter - _layoutChangeFrame >= 2
+            || now - _layoutChangeTime > 60 * G_TIME_SPAN_MILLISECOND))
+          || now - _shownTime > 700 * G_TIME_SPAN_MILLISECOND) {
+        _awaitingHostSize = NO;
+        DESTROY(_shownLayout);
+      }
+    }
+    double alpha = _awaitingHostSize ? 0 : [window alphaValue];
+    if (fabs(gtk_widget_get_opacity(_host) - alpha) > 0.001)
+      gtk_widget_set_opacity(_host, alpha);
     if (_requestedHostSize.width > 0) {
       gint64 now = g_get_monotonic_time();
       BOOL accepted = NSEqualSizes(_requestedHostSize, hostSize);
@@ -1062,6 +1103,7 @@ static NSMenuView *hostedMenuView(NSView *decoration)
   [_nativeControls release];
   [_hostTimer invalidate];
   [_toolbarSignature release];
+  [_shownLayout release];
   [_mainMenuBar release];
   for (GTK4AdwaitaView *bridge in _toolbarSelectionBridges) [bridge invalidate];
   [_toolbarSelectionBridges release];
