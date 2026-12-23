@@ -17,3 +17,7 @@ read -r -a link_flags <<< "${LDFLAGS:-}"
   "${theme_libs[@]}" "${link_flags[@]}" "${gui_libs[@]}" -o "$build_dir/smoke"
 env -u DISPLAY GDK_BACKEND=wayland G_DEBUG=fatal-criticals \
   timeout 15s "$build_dir/smoke" -GSBackend wayland
+"${OBJC:-clang}" "${objc_flags[@]}" "${gtk_flags[@]}" -I. tests/stack-search.m \
+  "${theme_libs[@]}" "${link_flags[@]}" "${gui_libs[@]}" -o "$build_dir/stack-search"
+env -u DISPLAY GDK_BACKEND=wayland G_DEBUG=fatal-criticals \
+  timeout 15s "$build_dir/stack-search" -GSBackend wayland
