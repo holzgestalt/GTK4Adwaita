@@ -40,7 +40,9 @@ GTK4Wayland's single monitor scale for AppKit layout.
 GNUmakefile name the packages this theme needs besides GNUstep's:
 libadwaita's. ProjectCenter's `make-toolchain.sh` adds them to a cross
 toolchain's sysroot, and its container image installs them, when the theme
-is built there.
+is built there. `GNUSTEP_THEME_BACKENDS = wayland` has them also build
+libs-back's Wayland backend, `libgnustep-wayland-<version>.bundle`, which this
+theme draws with: an application that includes GNUstep then carries it.
 
 ## Auto Layout
 

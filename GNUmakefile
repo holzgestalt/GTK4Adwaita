@@ -5,9 +5,12 @@ GNUSTEP_THEME_C_FILES = GTK4Renderer.c GTK4AdwaitaSnapshot.c
 GNUSTEP_THEME_ENTRY_SOURCE = GTK4AdwaitaEntry.m
 GNUSTEP_THEME_DEPENDENCIES = Classic
 # What a cross toolchain's sysroot or ProjectCenter's image installs for this
-# theme, besides GNUstep's packages (make-toolchain.sh, gnustep-image.sh).
+# theme, besides GNUstep's packages (make-toolchain.sh, gnustep-image.sh), and
+# the libs-back servers they build for it besides X11: it draws on Wayland
+# (+defaultBackendName).
 GNUSTEP_THEME_DEBIAN_PACKAGES = libadwaita-1-dev
 GNUSTEP_THEME_FEDORA_PACKAGES = libadwaita-devel
+GNUSTEP_THEME_BACKENDS = wayland
 GNUSTEP_THEME_EXTRA_LIBS = $(shell pkg-config --libs gtk4-wayland 'libadwaita-1 >= 1.5')
 GS_THEME_BUILD_PC_DIR = $(abspath obj/pkgconfig)
 ADDITIONAL_OBJCFLAGS = $(shell pkg-config --cflags gtk4-wayland 'libadwaita-1 >= 1.5')
