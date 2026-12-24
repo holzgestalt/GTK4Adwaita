@@ -33,6 +33,13 @@ static inline void GTK4AdwaitaApplyButtonBorderShape(GtkWidget *widget,
 /* Logical children include inactive tab pages, which AppKit detaches. */
 NSArray *GTK4AdwaitaChildrenForView(NSView *view);
 NSArray *GTK4AdwaitaStructureForView(NSView *view);
+/* Sets a widget's tooltip only when it changes: on X11, every
+   gtk_widget_set_tooltip_text() queries the pointer from the X server. */
+static inline void GTK4AdwaitaSetTooltip(GtkWidget *widget, const char *text)
+{
+  const char *current = gtk_widget_get_tooltip_text(widget);
+  if (g_strcmp0(current, (text && *text) ? text : NULL) != 0) gtk_widget_set_tooltip_text(widget, text);
+}
 BOOL GTK4AdwaitaIsStandardTableCell(NSView *view);
 
 @interface GTK4AdwaitaView : NSObject <GSNativeViewPeer>
