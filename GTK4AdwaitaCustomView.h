@@ -4,6 +4,9 @@
 BOOL GTK4AdwaitaCanWrapView(NSView *view);
 GtkWidget *GTK4AdwaitaCustomViewNew(NSView *view, CGFloat scale);
 BOOL GTK4AdwaitaIsCustomView(GtkWidget *widget);
+/* A view a scene can't show natively, and its subviews, drawn by AppKit. Its
+ * input goes through AppKit's event queue, which hit-tests its subviews. */
+GtkWidget *GTK4AdwaitaIslandViewNew(NSView *view, CGFloat scale);
 void GTK4AdwaitaCustomViewInvalidate(GtkWidget *widget, NSRect rect);
 void GTK4AdwaitaCustomViewSetScale(GtkWidget *widget,CGFloat scale);
 /* Window fallback content is composed and hit-tested by GTK, never by an
