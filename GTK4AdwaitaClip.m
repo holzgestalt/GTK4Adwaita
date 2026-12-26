@@ -1,6 +1,7 @@
 #import "GTK4AdwaitaClip.h"
 #include <math.h>
 #include <string.h>
+#import "GTK4AdwaitaGuard.h"
 
 // Fixed-size clipping container: GTK's child natural size must not enlarge an
 // AppKit viewport or expose the portion scrolled outside it.
@@ -30,6 +31,7 @@ static void clipMeasure(GtkWidget *widget, GtkOrientation orientation, int forSi
   if (minimumBaseline) *minimumBaseline = -1;
   if (naturalBaseline) *naturalBaseline = -1;
 }
+GTK4_GUARDED_MEASURE(clipMeasure)
 static void clipAllocate(GtkWidget *widget, int width, int height, int baseline)
 {
   GTK4Clip *clip = (GTK4Clip *)widget;
@@ -53,6 +55,7 @@ static void clipAllocate(GtkWidget *widget, int width, int height, int baseline)
     gtk_widget_size_allocate(clip->child, &allocation, -1);
   }
 }
+GTK4_GUARDED_ALLOCATE(clipAllocate)
 static void clipSnapshot(GtkWidget *widget, GtkSnapshot *snapshot)
 {
   GTK4Clip *clip = (GTK4Clip *)widget;
@@ -62,6 +65,7 @@ static void clipSnapshot(GtkWidget *widget, GtkSnapshot *snapshot)
   }
   if (clip->child) gtk_widget_snapshot_child(widget, clip->child, snapshot);
 }
+GTK4_GUARDED_SNAPSHOT(clipSnapshot)
 static void clipDispose(GObject *object)
 {
   GTK4Clip *clip = (GTK4Clip *)object;
@@ -71,9 +75,9 @@ static void clipDispose(GObject *object)
 static void gtk4_native_clip_class_init(GTK4ClipClass *cls)
 {
   G_OBJECT_CLASS(cls)->dispose = clipDispose;
-  GTK_WIDGET_CLASS(cls)->measure = clipMeasure;
-  GTK_WIDGET_CLASS(cls)->size_allocate = clipAllocate;
-  GTK_WIDGET_CLASS(cls)->snapshot = clipSnapshot;
+  GTK_WIDGET_CLASS(cls)->measure = clipMeasureGuarded;
+  GTK_WIDGET_CLASS(cls)->size_allocate = clipAllocateGuarded;
+  GTK_WIDGET_CLASS(cls)->snapshot = clipSnapshotGuarded;
 }
 static void gtk4_native_clip_init(GTK4Clip *clip)
 {

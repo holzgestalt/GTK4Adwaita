@@ -10,6 +10,7 @@
 #import <GNUstepGUI/GSWindowDecorationView.h>
 #include <adwaita.h>
 #include <objc/runtime.h>
+#import "GTK4AdwaitaGuard.h"
 static char layoutInputKey;
 // Retain the initial spring/strut coordinate system across native scene
 // replacement and reparenting. Compatibility readback must not become new
@@ -208,6 +209,7 @@ static void containerSnapshot(GtkWidget *widget,GtkSnapshot *snapshot)
     gtk_widget_snapshot_child(widget,child,snapshot);
   }
 }
+GTK4_GUARDED_SNAPSHOT(containerSnapshot)
 /* A container whose children all use autoresizing masks needs no solver:
    each edge is a linear function of the container's size. Such containers
    lay out their children directly (the container has no layout manager). */
@@ -240,6 +242,7 @@ static void containerMeasure(GtkWidget *widget,GtkOrientation orientation,int fo
   int preferred=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget),axis==0?"appkit-natural-width":"appkit-natural-height"));
   *natural=MAX(*minimum,preferred);
 }
+GTK4_GUARDED_MEASURE(containerMeasure)
 static void containerAllocate(GtkWidget *widget,int width,int height,int baseline)
 {
   int size[2]={width,height};
@@ -260,13 +263,14 @@ static void containerAllocate(GtkWidget *widget,int width,int height,int baselin
     gtk_widget_allocate(child,extent[0],extent[1],-1,transform);
   }
 }
+GTK4_GUARDED_ALLOCATE(containerAllocate)
 static void gs_native_container_class_init(GSNativeContainerClass *cls)
 {
   G_OBJECT_CLASS(cls)->dispose=containerDispose;
-  GTK_WIDGET_CLASS(cls)->snapshot=containerSnapshot;
+  GTK_WIDGET_CLASS(cls)->snapshot=containerSnapshotGuarded;
   // Used only while the container has no layout manager.
-  GTK_WIDGET_CLASS(cls)->measure=containerMeasure;
-  GTK_WIDGET_CLASS(cls)->size_allocate=containerAllocate;
+  GTK_WIDGET_CLASS(cls)->measure=containerMeasureGuarded;
+  GTK_WIDGET_CLASS(cls)->size_allocate=containerAllocateGuarded;
 }
 static void gs_native_container_init(GSNativeContainer *container)
 { gtk_widget_set_layout_manager(GTK_WIDGET(container),GTK4AdwaitaAutoLayoutNew()); }
@@ -663,6 +667,7 @@ static gboolean searchEmptied(gpointer entry)
   if (bridge && !*gtk_editable_get_text(GTK_EDITABLE(entry))) [bridge entryChanged:GTK_WIDGET(entry)];
   return G_SOURCE_REMOVE;
 }
+GTK4_GUARDED_SOURCE(searchEmptied)
 static void searchIdleRemove(gpointer source) { g_source_remove(GPOINTER_TO_UINT(source)); }
 static void searchChanged(GtkEditable *entry, gpointer bridge)
 {
@@ -670,7 +675,7 @@ static void searchChanged(GtkEditable *entry, gpointer bridge)
     g_object_set_data(G_OBJECT(entry),"appkit-search-idle",NULL);
     [(GTK4AdwaitaView *)bridge entryChanged:GTK_WIDGET(entry)];
   } else if (!g_object_get_data(G_OBJECT(entry),"appkit-search-idle")) {
-    guint source=g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,searchEmptied,entry,NULL);
+    guint source=g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,searchEmptiedGuarded,entry,NULL);
     g_object_set_data_full(G_OBJECT(entry),"appkit-search-idle",GUINT_TO_POINTER(source),searchIdleRemove);
   }
 }
@@ -723,8 +728,9 @@ static gboolean deferredEntry(gpointer data)
   }
   return G_SOURCE_REMOVE;
 }
+GTK4_GUARDED_SOURCE(deferredEntry)
 static void comboEntryChanged(GtkEditable *editable,gpointer bridge)
-{ g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,deferredEntry,g_object_ref(editable),g_object_unref); }
+{ g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,deferredEntryGuarded,g_object_ref(editable),g_object_unref); }
 static void sliderChanged(GtkRange *range,gpointer bridge)
 { [(GTK4AdwaitaView *)bridge sliderChanged:GTK_WIDGET(range)]; }
 static gboolean sliderRelease(gpointer data)
@@ -739,6 +745,7 @@ static gboolean sliderRelease(gpointer data)
   }
   return G_SOURCE_REMOVE;
 }
+GTK4_GUARDED_SOURCE(sliderRelease)
 static gboolean sliderEvent(GtkEventControllerLegacy *controller,GdkEvent *event,gpointer unused)
 {
   GtkWidget *widget=gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
@@ -747,7 +754,7 @@ static gboolean sliderEvent(GtkEventControllerLegacy *controller,GdkEvent *event
     g_object_set_data(G_OBJECT(widget),"appkit-dragging",GINT_TO_POINTER(1));
     g_object_set_data_full(G_OBJECT(widget),"appkit-drag-value",[[NSNumber numberWithDouble:gtk_range_get_value(GTK_RANGE(widget))] retain],releaseObject);
   } else if(type==GDK_BUTTON_RELEASE || type==GDK_TOUCH_END || type==GDK_TOUCH_CANCEL) {
-    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,sliderRelease,g_object_ref(widget),g_object_unref);
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,sliderReleaseGuarded,g_object_ref(widget),g_object_unref);
   }
   return FALSE;
 }
@@ -1203,16 +1210,18 @@ static void slotMeasure(GtkWidget *widget,GtkOrientation orientation,int forSize
     gtk_widget_measure(child,orientation,forSize,
       GTK4AdwaitaAutoLayoutIsNative()?minimum:NULL,natural,NULL,NULL);
 }
+GTK4_GUARDED_MEASURE(slotMeasure)
 static void slotAllocate(GtkWidget *widget,int width,int height,int baseline)
 {
   GtkWidget *child=gtk_widget_get_first_child(widget);
   if (child && gtk_widget_should_layout(child)) gtk_widget_allocate(child,width,height,baseline,NULL);
 }
+GTK4_GUARDED_ALLOCATE(slotAllocate)
 static void gs_split_pane_slot_class_init(GSSplitPaneSlotClass *cls)
 {
   G_OBJECT_CLASS(cls)->dispose=slotDispose;
-  GTK_WIDGET_CLASS(cls)->measure=slotMeasure;
-  GTK_WIDGET_CLASS(cls)->size_allocate=slotAllocate;
+  GTK_WIDGET_CLASS(cls)->measure=slotMeasureGuarded;
+  GTK_WIDGET_CLASS(cls)->size_allocate=slotAllocateGuarded;
 }
 static void gs_split_pane_slot_init(GSSplitPaneSlot *slot) {}
 
@@ -1233,11 +1242,13 @@ static void stackSlotMeasure(GtkWidget *widget,GtkOrientation orientation,int fo
     gtk_widget_measure(child,orientation,forSize,minimum,natural,NULL,NULL);
   if (fixed>=0) { *minimum=MAX(*minimum,fixed); *natural=*minimum; }
 }
+GTK4_GUARDED_MEASURE(stackSlotMeasure)
 static void stackSlotAllocate(GtkWidget *widget,int width,int height,int baseline)
 {
   GtkWidget *child=gtk_widget_get_first_child(widget);
   if (child && gtk_widget_should_layout(child)) gtk_widget_allocate(child,width,height,baseline,NULL);
 }
+GTK4_GUARDED_ALLOCATE(stackSlotAllocate)
 static void stackSlotDispose(GObject *object)
 {
   GtkWidget *child;
@@ -1247,8 +1258,8 @@ static void stackSlotDispose(GObject *object)
 static void gs_stack_slot_class_init(GSStackSlotClass *cls)
 {
   G_OBJECT_CLASS(cls)->dispose=stackSlotDispose;
-  GTK_WIDGET_CLASS(cls)->measure=stackSlotMeasure;
-  GTK_WIDGET_CLASS(cls)->size_allocate=stackSlotAllocate;
+  GTK_WIDGET_CLASS(cls)->measure=stackSlotMeasureGuarded;
+  GTK_WIDGET_CLASS(cls)->size_allocate=stackSlotAllocateGuarded;
 }
 static void gs_stack_slot_init(GSStackSlot *slot) { slot->fixed[0]=slot->fixed[1]=-1; }
 static void stackSlotChildVisible(GObject *child,GParamSpec *spec,gpointer slot)
@@ -2814,10 +2825,11 @@ static gboolean tabBarResynchronize(gpointer bridge)
   [(GTK4AdwaitaView *)bridge release];
   return G_SOURCE_REMOVE;
 }
+GTK4_GUARDED_SOURCE(tabBarResynchronize)
 - (void)scheduleTabBarSynchronization
 {
   if(_invalidated) return;
-  g_idle_add(tabBarResynchronize,[self retain]);
+  g_idle_add(tabBarResynchronizeGuarded,[self retain]);
 }
 - (void)tabBarViewSelected:(AdwTabView *)tabs
 {

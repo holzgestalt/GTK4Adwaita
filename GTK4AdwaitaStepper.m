@@ -1,6 +1,7 @@
 #import "GTK4AdwaitaStepper.h"
 #include <objc/runtime.h>
 #include <math.h>
+#import "GTK4AdwaitaGuard.h"
 
 typedef struct {
   GtkWidget parent;
@@ -54,7 +55,7 @@ static gboolean repeatStep(gpointer data)
 {
   GSNativeStepper *self=g_object_ref(data);
   if(!self->disposed && self->pressed && self->hovered==self->pressed)
-    GTK4AdwaitaStepperStep(GTK_WIDGET(self),self->pressed);
+    GTK4_GUARD(GTK4AdwaitaStepperStep(GTK_WIDGET(self),self->pressed);)
   gboolean again=self->repeat && !self->disposed;
   g_object_unref(self);
   return again?G_SOURCE_CONTINUE:G_SOURCE_REMOVE;

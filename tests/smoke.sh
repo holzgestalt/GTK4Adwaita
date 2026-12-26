@@ -13,6 +13,9 @@ read -r -a gui_libs <<< "$(gnustep-config --gui-libs)"
 read -r -a gtk_flags <<< "$(pkg-config --cflags gtk4-wayland 'libadwaita-1 >= 1.5')"
 read -r -a theme_libs <<< "$(pkg-config --libs gnustep-theme-GTK4Adwaita)"
 read -r -a link_flags <<< "${LDFLAGS:-}"
+"${OBJC:-clang}" "${objc_flags[@]}" "${gtk_flags[@]}" -I. tests/guard.m \
+  "${link_flags[@]}" "${gui_libs[@]}" $(pkg-config --libs gtk4) -o "$build_dir/guard"
+"$build_dir/guard"
 "${OBJC:-clang}" "${objc_flags[@]}" "${gtk_flags[@]}" -I. tests/smoke.m \
   "${theme_libs[@]}" "${link_flags[@]}" "${gui_libs[@]}" -o "$build_dir/smoke"
 env -u DISPLAY GDK_BACKEND=wayland G_DEBUG=fatal-criticals \

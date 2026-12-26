@@ -1,6 +1,7 @@
 #import "GTK4AdwaitaMenu.h"
 #import "GTK4AdwaitaWindow.h"
 #include <math.h>
+#import "GTK4AdwaitaGuard.h"
 
 @interface GTK4MenuSession : NSObject
 {
@@ -38,6 +39,7 @@ static gboolean finishMenu(gpointer data)
   }
   return G_SOURCE_REMOVE;
 }
+GTK4_GUARDED_SOURCE(finishMenu)
 
 static void releaseMenu(gpointer data) { [(id)data release]; }
 
@@ -48,7 +50,7 @@ static void nativeMenuClosed(GtkWidget *popover, gpointer data)
   session->finishing = YES;
   // The action can arrive after ::closed. Dispatch after the popup grab is
   // released, so an AppKit action can open a window or run a modal loop.
-  g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, finishMenu, session, releaseMenu);
+  g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, finishMenuGuarded, session, releaseMenu);
 }
 
 static void nativeMenuActivated(GSimpleAction *action, GVariant *parameter, gpointer data)
@@ -209,6 +211,7 @@ static gboolean performMenuItem(gpointer data)
   if (index >= 0 && index < [menu numberOfItems]) [menu performActionForItemAtIndex:index];
   return G_SOURCE_REMOVE;
 }
+GTK4_GUARDED_SOURCE(performMenuItem)
 
 // A GtkPopoverMenuBar for a window's menu. It keeps one model while the
 // menu's structure is unchanged, so an open menu isn't replaced under the
@@ -310,7 +313,7 @@ static void mainMenuBarPressed(GtkGestureClick *gesture, int presses, double x, 
 // GTK closes the menu itself; run the action once it has.
 - (void)activateItemAtIndex:(NSUInteger)index
 {
-  g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, performMenuItem,
+  g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, performMenuItemGuarded,
     [[items objectAtIndex:index] retain], releaseMenu);
 }
 @end

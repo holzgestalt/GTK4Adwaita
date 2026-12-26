@@ -2,6 +2,7 @@
 #import "GTK4AdwaitaClip.h"
 #import "GTK4AdwaitaWindow.h"
 #include <string.h>
+#import "GTK4AdwaitaGuard.h"
 
 @interface NSTableView (GTK4AdwaitaTablePrivate)
 - (id)_prototypeCellViewFromTableColumn:(NSTableColumn *)column;

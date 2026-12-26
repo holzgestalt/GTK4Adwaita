@@ -2,6 +2,7 @@
 #import <GNUstepGUI/GSNativeView.h>
 #import <GNUstepGUI/GSWindowDecorationView.h>
 #include <objc/runtime.h>
+#import "GTK4AdwaitaGuard.h"
 
 @interface GTK4CustomDrawing : NSObject <GSNativeEventSource>
 {
@@ -57,6 +58,7 @@ static void customMeasure(GtkWidget *widget, GtkOrientation orientation, int for
     }
   }
 }
+GTK4_GUARDED_MEASURE(customMeasure)
 // GTK4_ADWAITA_SHOW_ISLANDS=1 outlines every island in yellow, to show where
 // AppKit draws inside the GTK scene and how large each island is.
 static BOOL outlineIslands(void)
@@ -81,6 +83,7 @@ static void customSnapshot(GtkWidget *widget,GtkSnapshot *snapshot)
     gtk_snapshot_append_border(snapshot,&bounds,widths,colors);
   }
 }
+GTK4_GUARDED_SNAPSHOT(customSnapshot)
 static void customRoot(GtkWidget *widget)
 {
   GTK_WIDGET_CLASS(gs_appkit_widget_parent_class)->root(widget);
@@ -115,8 +118,8 @@ static void customFinalize(GObject *object)
 static void gs_appkit_widget_class_init(GSAppKitWidgetClass *cls)
 {
   G_OBJECT_CLASS(cls)->dispose=customDispose; G_OBJECT_CLASS(cls)->finalize=customFinalize;
-  GTK_WIDGET_CLASS(cls)->measure=customMeasure;
-  GTK_WIDGET_CLASS(cls)->snapshot=customSnapshot;
+  GTK_WIDGET_CLASS(cls)->measure=customMeasureGuarded;
+  GTK_WIDGET_CLASS(cls)->snapshot=customSnapshotGuarded;
   GTK_WIDGET_CLASS(cls)->root=customRoot;
   GTK_WIDGET_CLASS(cls)->unroot=customUnroot;
   gtk_widget_class_set_accessible_role(GTK_WIDGET_CLASS(cls),GTK_ACCESSIBLE_ROLE_GROUP);

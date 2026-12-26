@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <math.h>
 #import "GTK4AdwaitaAutoLayout.h"
+#import "GTK4AdwaitaGuard.h"
 
 /* libs-gui's Cassowary solver. Its headers are private, so the classes are
  * looked up at runtime and only the methods used here are declared. */
@@ -489,6 +490,9 @@ static void autoLayoutMeasure(GtkLayoutManager *manager,GtkWidget *widget,GtkOri
   if(minimumBaseline) *minimumBaseline=-1;
   if(naturalBaseline) *naturalBaseline=-1;
 }
+static void autoLayoutMeasureGuarded(GtkLayoutManager *manager,GtkWidget *widget,GtkOrientation orientation,int forSize,
+  int *minimum,int *natural,int *minimumBaseline,int *naturalBaseline)
+{ GTK4_GUARD(autoLayoutMeasure(manager,widget,orientation,forSize,minimum,natural,minimumBaseline,naturalBaseline);) }
 
 /* Everything a solve depends on besides the container's size: the children
  * and their sizes, the guides and their sizes, and the direction. GtkConstraint
@@ -657,6 +661,8 @@ static void autoLayoutAllocate(GtkLayoutManager *manager,GtkWidget *widget,int w
     solveFree(&check);
   }
 }
+static void autoLayoutAllocateGuarded(GtkLayoutManager *manager,GtkWidget *widget,int width,int height,int baseline)
+{ GTK4_GUARD(autoLayoutAllocate(manager,widget,width,height,baseline);) }
 
 static void autoLayoutFinalize(GObject *object)
 {
@@ -680,8 +686,8 @@ static void freeDeepConstraint(gpointer data)
 static void gtk4_adwaita_auto_layout_class_init(GTK4AdwaitaAutoLayoutClass *cls)
 {
   G_OBJECT_CLASS(cls)->finalize=autoLayoutFinalize;
-  GTK_LAYOUT_MANAGER_CLASS(cls)->measure=autoLayoutMeasure;
-  GTK_LAYOUT_MANAGER_CLASS(cls)->allocate=autoLayoutAllocate;
+  GTK_LAYOUT_MANAGER_CLASS(cls)->measure=autoLayoutMeasureGuarded;
+  GTK_LAYOUT_MANAGER_CLASS(cls)->allocate=autoLayoutAllocateGuarded;
 }
 
 static void gtk4_adwaita_auto_layout_init(GTK4AdwaitaAutoLayout *self)

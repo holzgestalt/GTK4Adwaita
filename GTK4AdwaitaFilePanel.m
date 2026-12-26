@@ -3,6 +3,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <gtk/gtk.h>
 #include <libintl.h>
+#import "GTK4AdwaitaGuard.h"
 
 /* An accessory view that only lets the user pick from one pop-up button, such
  * as NSDocument's file type, is the chooser's own kind of choice: return the

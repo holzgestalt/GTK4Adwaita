@@ -3,6 +3,7 @@
 #import "GTK4AdwaitaWindow.h"
 #import "GTK4AdwaitaClip.h"
 #import "GTK4AdwaitaCustomView.h"
+#import "GTK4AdwaitaGuard.h"
 
 @interface GTK4ControlPeer : NSObject
 {
@@ -358,7 +359,7 @@ static gboolean controlScroll(GtkEventControllerScroll *controller, double dx, d
       peer->clip = peer->fillsWindow?GTK4AdwaitaClipNewScene([peer->bridge widget]):GTK4AdwaitaClipNew([peer->bridge widget]);
       g_object_ref_sink(peer->clip);
       GtkEventController *scrollEvents = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
-      g_signal_connect_data(scrollEvents, "scroll", G_CALLBACK(controlScroll), [view retain], releaseScrollSource, 0);
+      GTK4AdwaitaSignalConnect(scrollEvents, "scroll", G_CALLBACK(controlScroll), [view retain], releaseScrollSource, 0);
       gtk_widget_add_controller(peer->clip, scrollEvents);
       if(peer->fillsWindow) {
         GtkWidget *overlay=GTK4AdwaitaWindowContent(GTK_WINDOW(_host->_host));

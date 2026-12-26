@@ -4,6 +4,7 @@
 #import <AppKit/NSGraphics.h>
 #import <AppKit/NSGraphicsContext.h>
 #include <gtk/gtk.h>
+#import "GTK4AdwaitaGuard.h"
 
 static const struct { NSString *name; const char *icon; } symbols[] = {
   {@"NSAddTemplate", "list-add-symbolic"},
@@ -111,13 +112,15 @@ static void templateSnapshot(GdkPaintable *paintable, GdkSnapshot *snapshot, dou
 {
   templateSnapshotSymbolic(GTK_SYMBOLIC_PAINTABLE(paintable),snapshot,width,height,NULL,0);
 }
+static void templateSnapshotGuarded(GdkPaintable *paintable, GdkSnapshot *snapshot, double width, double height)
+{ GTK4_GUARD(templateSnapshot(paintable, snapshot, width, height);) }
 static int templateWidth(GdkPaintable *paintable) { return ((GTK4AdwaitaTemplatePaintable *)paintable)->width; }
 static int templateHeight(GdkPaintable *paintable) { return ((GTK4AdwaitaTemplatePaintable *)paintable)->height; }
 static GdkPaintableFlags templateFlags(GdkPaintable *paintable)
 { return GDK_PAINTABLE_STATIC_SIZE|GDK_PAINTABLE_STATIC_CONTENTS; }
 static void templatePaintableInit(GdkPaintableInterface *iface)
 {
-  iface->snapshot=templateSnapshot;
+  iface->snapshot=templateSnapshotGuarded;
   iface->get_intrinsic_width=templateWidth;
   iface->get_intrinsic_height=templateHeight;
   iface->get_flags=templateFlags;

@@ -24,6 +24,7 @@
 #include <adwaita.h>
 #include <gdk/wayland/gdkwayland.h>
 #include <math.h>
+#import "GTK4AdwaitaGuard.h"
 
 BOOL GTK4AdwaitaWindowsAvailable(void)
 {
@@ -819,7 +820,7 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
     _windowNumber = number;
     gtk_widget_realize(_host);
     GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(_host));
-    g_signal_connect_after(surface, "compute-size", G_CALLBACK(hostComputeSize), self);
+    g_signal_connect_data(surface, "compute-size", G_CALLBACK(hostComputeSize), self, NULL, G_CONNECT_AFTER);
     _hostTimer = [NSTimer timerWithTimeInterval:0.01 target:self
       selector:@selector(synchronizeNativeWindow:) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:_hostTimer forMode:NSRunLoopCommonModes];
