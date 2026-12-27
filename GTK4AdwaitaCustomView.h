@@ -11,6 +11,10 @@ GtkWidget *GTK4AdwaitaIslandViewNew(NSView *view, CGFloat scale);
 void GTK4AdwaitaUpdateIsland(GtkWidget *widget, BOOL placed);
 void GTK4AdwaitaCustomViewInvalidate(GtkWidget *widget, NSRect rect);
 void GTK4AdwaitaCustomViewSetScale(GtkWidget *widget,CGFloat scale);
+/* GTK4_ADWAITA_SHOW_STACKS=1 outlines every stack view in green: the GTK box
+ * of a native one, and in an island each one AppKit lays out and draws. */
+BOOL GTK4AdwaitaOutlineStacks(void);
+void GTK4AdwaitaOutlineStackWidget(GtkWidget *widget);
 /* Window fallback content is composed and hit-tested by GTK, never by an
  * overlapping backend X window. The host owns the source decoration view. */
 GtkWidget *GTK4AdwaitaWindowContentNew(NSView *view, CGFloat scale);

@@ -1698,6 +1698,7 @@ void GTK4AdwaitaEndSupportPass(void)
     widget=gtk_box_new(stack.orientation==NSUserInterfaceLayoutOrientationHorizontal
       ?GTK_ORIENTATION_HORIZONTAL:GTK_ORIENTATION_VERTICAL,MAX(0,lround(stack.spacing*_scale)));
     gtk_box_set_homogeneous(GTK_BOX(widget),stack.distribution==NSStackViewDistributionFillEqually);
+    GTK4AdwaitaOutlineStackWidget(widget);
     // The parent allocates the stack view's frame; the insets lie inside it.
     gtk_widget_set_margin_top(widget,MAX(0,lround(insets.top*_scale)));
     gtk_widget_set_margin_bottom(widget,MAX(0,lround(insets.bottom*_scale)));

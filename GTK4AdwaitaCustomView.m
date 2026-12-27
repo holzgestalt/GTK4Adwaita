@@ -67,6 +67,51 @@ static BOOL outlineIslands(void)
   if (outline<0) outline=g_getenv("GTK4_ADWAITA_SHOW_ISLANDS") && strcmp(g_getenv("GTK4_ADWAITA_SHOW_ISLANDS"),"0");
   return outline;
 }
+BOOL GTK4AdwaitaOutlineStacks(void)
+{
+  static int outline=-1;
+  if (outline<0) outline=g_getenv("GTK4_ADWAITA_SHOW_STACKS") && strcmp(g_getenv("GTK4_ADWAITA_SHOW_STACKS"),"0");
+  return outline;
+}
+void GTK4AdwaitaOutlineStackWidget(GtkWidget *widget)
+{
+  static GdkDisplay *styled;
+  GdkDisplay *display=gtk_widget_get_display(widget);
+  if (!GTK4AdwaitaOutlineStacks()) return;
+  if (display && display!=styled) {
+    GtkCssProvider *provider=gtk_css_provider_new();
+    // Inside the box, so a neighbor drawn later does not cover it. The box's
+    // margins hold the stack view's edge insets: the line is inside them.
+    gtk_css_provider_load_from_string(provider,
+      ".appkit-stack-outline { outline: 1px solid rgb(0,180,0); outline-offset: -1px; }");
+    gtk_style_context_add_provider_for_display(display,GTK_STYLE_PROVIDER(provider),
+      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION+1);
+    g_object_unref(provider);
+    styled=display;
+  }
+  gtk_widget_add_css_class(widget,"appkit-stack-outline");
+}
+/* The stack views AppKit lays out and draws in an island, in its widget's
+   coordinates. */
+static void outlineIslandStacks(NSView *source,NSView *view,CGFloat scale,GtkSnapshot *snapshot)
+{
+  if ([view isHidden]) return;
+  if ([view isKindOfClass:[NSStackView class]]) {
+    NSRect bounds=[source bounds];
+    NSRect rect=[source convertRect:[view bounds] fromView:view];
+    float x=(NSMinX(rect)-NSMinX(bounds))*scale;
+    float y=([source isFlipped]?NSMinY(rect)-NSMinY(bounds):NSMaxY(bounds)-NSMaxY(rect))*scale;
+    float w=NSWidth(rect)*scale, h=NSHeight(rect)*scale;
+    if (w>=2 && h>=2) {
+      GskRoundedRect border;
+      float widths[4]={1,1,1,1};
+      GdkRGBA green={0,.7,0,1}, colors[4]={green,green,green,green};
+      gsk_rounded_rect_init_from_rect(&border,&GRAPHENE_RECT_INIT(x,y,w,h),0);
+      gtk_snapshot_append_border(snapshot,&border,widths,colors);
+    }
+  }
+  for (NSView *child in [view subviews]) outlineIslandStacks(source,child,scale,snapshot);
+}
 static void customSnapshot(GtkWidget *widget,GtkSnapshot *snapshot)
 {
   GTK4CustomDrawing *drawing=((GSAppKitWidget *)widget)->drawing;
@@ -82,6 +127,8 @@ static void customSnapshot(GtkWidget *widget,GtkSnapshot *snapshot)
     gsk_rounded_rect_init_from_rect(&bounds,&GRAPHENE_RECT_INIT(1,1,MAX(0,gtk_widget_get_width(widget)-2),MAX(0,gtk_widget_get_height(widget)-2)),0);
     gtk_snapshot_append_border(snapshot,&bounds,widths,colors);
   }
+  if (drawing->island && drawing->source && GTK4AdwaitaOutlineStacks())
+    outlineIslandStacks(drawing->source,drawing->source,drawing->scale,snapshot);
 }
 GTK4_GUARDED_SNAPSHOT(customSnapshot)
 static void customRoot(GtkWidget *widget)
