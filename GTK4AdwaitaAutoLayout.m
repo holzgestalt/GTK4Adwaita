@@ -144,6 +144,21 @@ static gboolean isAutoLayout(GtkWidget *widget)
   GtkLayoutManager *manager=gtk_widget_get_layout_manager(widget);
   return manager && G_TYPE_CHECK_INSTANCE_TYPE(manager,gtk4_adwaita_auto_layout_get_type());
 }
+/* The widget whose growth priorities (see growthPriority()) hold a child:
+   the child itself when it lays out Auto Layout constraints or is a stack
+   view, which hugs its views; for a tab view, its visible page. */
+static GtkWidget *growthSource(GtkWidget *child)
+{
+  if(isAutoLayout(child) || g_object_get_data(G_OBJECT(child),"appkit-stack-view")) return child;
+  GtkWidget *stack=g_object_get_data(G_OBJECT(child),"appkit-tab-stack");
+  GtkWidget *page=stack && GTK_IS_STACK(stack)?gtk_stack_get_visible_child(GTK_STACK(stack)):NULL;
+  return page?growthSource(page):NULL;
+}
+static int childGrowth(GtkWidget *child,BOOL horizontal)
+{
+  GtkWidget *source=growthSource(child);
+  return source?GPOINTER_TO_INT(g_object_get_data(G_OBJECT(source),horizontal?"appkit-growth-h":"appkit-growth-v")):0;
+}
 
 /* The containers to merge into the layout of widget: those between it and
    the ends of its constraints that are not its children, and so on for
@@ -335,14 +350,11 @@ static BOOL solveLayout(GTK4AdwaitaAutoLayout *self,GtkWidget *widget,Solve *sol
       // As in AppKit, where a container's constraints are part of its
       // parent's solve, a container that hugs its content grows past its
       // natural size only above the priority that holds its content.
-      if(isAutoLayout(child)) {
-        int growth[2]={GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child),"appkit-growth-h")),
-          GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child),"appkit-growth-v"))};
-        if(growth[0]>NaturalPriority*1000)
-          addValue(solve,item->width,GTK_CONSTRAINT_RELATION_LE,natural.width,growth[0]/1000.0);
-        if(growth[1]>NaturalPriority*1000)
-          addValue(solve,item->height,GTK_CONSTRAINT_RELATION_LE,natural.height,growth[1]/1000.0);
-      }
+      int growth[2]={childGrowth(child,YES),childGrowth(child,NO)};
+      if(growth[0]>NaturalPriority*1000)
+        addValue(solve,item->width,GTK_CONSTRAINT_RELATION_LE,natural.width,growth[0]/1000.0);
+      if(growth[1]>NaturalPriority*1000)
+        addValue(solve,item->height,GTK_CONSTRAINT_RELATION_LE,natural.height,growth[1]/1000.0);
     }
     for(guint i=0;i<layout->guides->len;i++) {
       GtkConstraintGuide *guide=g_ptr_array_index(layout->guides,i);
@@ -515,8 +527,7 @@ static GArray *allocationInput(GTK4AdwaitaAutoLayout *self,GtkWidget *widget)
       GtkRequisition minimum,natural;
       gtk_widget_get_preferred_size(child,&minimum,&natural);
       values[2]=minimum.width; values[3]=minimum.height; values[4]=natural.width; values[5]=natural.height;
-      values[6]=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child),"appkit-growth-h"));
-      values[7]=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child),"appkit-growth-v"));
+      values[6]=childGrowth(child,YES); values[7]=childGrowth(child,NO);
     }
     g_array_append_vals(input,values,8);
   }

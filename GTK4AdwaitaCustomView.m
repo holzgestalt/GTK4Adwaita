@@ -417,6 +417,14 @@ void GTK4AdwaitaUpdateIsland(GtkWidget *widget, BOOL placed)
   NSSize minimum, natural;
   CGFloat baseline;
   BOOL laidOut=GSUpdateNativeIsland(view,placed,&minimum,&natural,&baseline);
+  // A bezeled field is as tall as the native entries beside it. Its text is
+  // centred, and its baseline is that of its intrinsic height.
+  if ([view isKindOfClass:[NSTextField class]] && [(NSTextField *)view isBezeled]) {
+    CGFloat height=GTK4AdwaitaInputHeight, intrinsic=view.intrinsicContentSize.height;
+    if (baseline>0 && intrinsic>0 && height>intrinsic) baseline+=(height-intrinsic)/2;
+    minimum.height=MAX(minimum.height,height);
+    natural.height=MAX(natural.height,height);
+  }
   if (!NSEqualSizes(minimum,drawing->minimumSize) || !NSEqualSizes(natural,drawing->preferredSize)
       || baseline!=drawing->baseline) {
     drawing->minimumSize=minimum;

@@ -303,17 +303,22 @@ static double nativeBaselineOffset(GtkWidget *widget, GtkConstraintAttribute *an
   if (baseline >= 0) return baseline;
 
   // GtkEntry and editable combo boxes center their GtkText child, but do
-  // not expose its baseline on the outer widget.
+  // not expose its baseline on the outer widget. GtkText centres the layout
+  // of its text, in the font of its attributes (see entryFont()), which its
+  // own measurement leaves out.
   GtkWidget *entry = GTK_IS_COMBO_BOX(widget) ? gtk_combo_box_get_child(GTK_COMBO_BOX(widget)) : widget;
   if (GTK_IS_ENTRY(entry) || GTK_IS_SEARCH_ENTRY(entry)) {
     GtkEditable *text = gtk_editable_get_delegate(GTK_EDITABLE(entry));
     if (GTK_IS_TEXT(text)) {
-      int textHeight = 0;
-      gtk_widget_measure(GTK_WIDGET(text),GTK_ORIENTATION_VERTICAL,-1,NULL,&textHeight,NULL,&baseline);
-      if (baseline >= 0) {
-        *anchor = GTK_CONSTRAINT_ATTRIBUTE_CENTER_Y;
-        return baseline - textHeight/2.0;
-      }
+      PangoLayout *layout = gtk_widget_create_pango_layout(GTK_WIDGET(text),"Hg");
+      PangoAttrList *attributes = gtk_text_get_attributes(GTK_TEXT(text));
+      if (attributes) pango_layout_set_attributes(layout,attributes);
+      PangoRectangle logical;
+      pango_layout_get_pixel_extents(layout,NULL,&logical);
+      double offset = pango_layout_get_baseline(layout)/(double)PANGO_SCALE - logical.height/2.0;
+      g_object_unref(layout);
+      *anchor = GTK_CONSTRAINT_ATTRIBUTE_CENTER_Y;
+      return offset;
     }
   }
   return 0;
@@ -1705,11 +1710,19 @@ void GTK4AdwaitaEndSupportPass(void)
     gtk_widget_set_margin_start(widget,MAX(0,lround(insets.left*_scale)));
     gtk_widget_set_margin_end(widget,MAX(0,lround(insets.right*_scale)));
     g_object_set_data(G_OBJECT(widget),"appkit-stack-view",GINT_TO_POINTER(1));
+    // As in AppKit, the stack view hugs its views at its hugging priorities:
+    // its parent's layout grows it past their size only above them.
+    for (int axis=0;axis<2;axis++) {
+      NSLayoutPriority hugging=[stack huggingPriorityForOrientation:axis==0
+        ?NSLayoutConstraintOrientationHorizontal:NSLayoutConstraintOrientationVertical];
+      hugging=hugging<=0?NSLayoutPriorityDefaultLow-0.00001:MIN(hugging,NSLayoutPriorityRequired-1);
+      g_object_set_data(G_OBJECT(widget),axis==0?"appkit-growth-h":"appkit-growth-v",GINT_TO_POINTER((int)lround(hugging*1000)));
+    }
   }
   else if (customView(view) || drawingLeaf(view)) widget=GTK4AdwaitaCustomViewNew(view,_scale);
   else if ([view isKindOfClass:[NSComboBox class]]) {
     widget=gtk_combo_box_text_new_with_entry();
-    compactControl(widget,_scale,24);
+    compactControl(widget,_scale,GTK4AdwaitaInputHeight);
     GtkWidget *entry=gtk_combo_box_get_child(GTK_COMBO_BOX(widget));
     entryFont(entry,[(NSComboBox *)view font],_scale,widget);
     g_object_set_data(G_OBJECT(entry),"appkit-view",view);
@@ -1796,7 +1809,7 @@ void GTK4AdwaitaEndSupportPass(void)
     // The field's own text is no search; only a change of it is.
     g_object_set_data_full(G_OBJECT(widget),"appkit-searched-text",[[(NSTextField *)view stringValue] ?: @"" copy],releaseObject);
     g_object_set_data_full(G_OBJECT(widget),"appkit-searching",[@([[(NSTextField *)view stringValue] length]>0) retain],releaseObject);
-    compactControl(widget,_scale,24);
+    compactControl(widget,_scale,GTK4AdwaitaInputHeight);
     entryFont(widget,[(NSTextField *)view font],_scale,NULL);
     g_signal_connect(widget,"activate",G_CALLBACK(activated),self);
     GtkEventController *focus=gtk_event_controller_focus_new();
@@ -1807,7 +1820,7 @@ void GTK4AdwaitaEndSupportPass(void)
     NSTextField *field = (id)view;
     widget = [field isEditable] ? gtk_entry_new() : gtk_label_new([[field stringValue] UTF8String]);
     if ([field isEditable]) {
-      compactControl(widget,_scale,24);
+      compactControl(widget,_scale,GTK4AdwaitaInputHeight);
       entryFont(widget,field.font,_scale,NULL);
       if ([field isKindOfClass:[NSSecureTextField class]]) gtk_entry_set_visibility(GTK_ENTRY(widget),FALSE);
       g_signal_connect(widget, "changed", G_CALLBACK(entryChanged), self);
@@ -1871,7 +1884,7 @@ void GTK4AdwaitaEndSupportPass(void)
     g_object_unref(factory);
     g_signal_connect(widget, "notify::selected", G_CALLBACK(dropdownChanged), self);
     }
-    compactControl(widget,_scale,24);
+    compactControl(widget,_scale,GTK4AdwaitaInputHeight);
   } else if ([view isKindOfClass:[NSSwitch class]]) {
     widget = gtk_switch_new();
     gtk_widget_set_halign(widget, GTK_ALIGN_CENTER);
@@ -2486,6 +2499,8 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
       }
     } else if([view isKindOfClass:[NSTabView class]]) {
       NSTabView *tabs=(id)view;
+      // NSTabView selects its first item when it draws, which GTK does here.
+      if(!tabs.selectedTabViewItem && tabs.numberOfTabViewItems) [tabs selectFirstTabViewItem:nil];
       GtkWidget *stack=g_object_get_data(G_OBJECT(widget),"appkit-tab-stack");
       GtkWidget *navigation=g_object_get_data(G_OBJECT(widget),"appkit-tab-navigation");
       NSArray *items=g_object_get_data(G_OBJECT(stack),"appkit-tab-items");
