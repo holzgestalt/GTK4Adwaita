@@ -8,6 +8,7 @@
 
 static const struct { NSString *name; const char *icon; } symbols[] = {
   {@"NSAddTemplate", "list-add-symbolic"},
+  {@"NSActionTemplate", "emblem-system-symbolic"},
   {@"NSRemoveTemplate", "list-remove-symbolic"},
   {@"NSFollowLinkFreestandingTemplate", "go-jump-symbolic"},
   {@"NSRefreshTemplate", "view-refresh-symbolic"},

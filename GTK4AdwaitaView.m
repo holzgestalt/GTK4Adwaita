@@ -331,6 +331,37 @@ static BOOL popupItemHidden(id<NSMenuItem> item)
   return [item respondsToSelector:@selector(isHidden)] && [(NSMenuItem *)item isHidden];
 }
 
+/* A pop-up that shows an item of its own, as an action pop-up's gear, or
+   whose menu has submenus is a button that opens its menu as a GTK menu: a
+   drop-down shows its selected item, and has no submenus. */
+static BOOL menuPopUp(NSPopUpButton *popup)
+{
+  if (![[popup cell] usesItemFromMenu]) return YES;
+  for (id<NSMenuItem> item in [popup itemArray])
+    if ([item hasSubmenu]) return YES;
+  return NO;
+}
+static GtkWidget *firstStack(GtkWidget *widget)
+{
+  if (GTK_IS_STACK(widget)) return widget;
+  for (GtkWidget *child=gtk_widget_get_first_child(widget);child;child=gtk_widget_get_next_sibling(child)) {
+    GtkWidget *stack=firstStack(child);
+    if (stack) return stack;
+  }
+  return NULL;
+}
+// With nothing selected, GtkDropDown shows "(None)" (the "empty" page of its
+// button's stack). AppKit shows the title of the cell's item, as in an empty
+// pop-up, often no title at all.
+static void dropDownEmptyTitle(GtkWidget *dropDown,NSPopUpButton *popup)
+{
+  GtkWidget *stack=firstStack(dropDown);
+  GtkWidget *empty=stack?gtk_stack_get_child_by_name(GTK_STACK(stack),"empty"):NULL;
+  if (!GTK_IS_LABEL(empty)) return;
+  const char *title=[[[[popup cell] menuItem] title] UTF8String]?:"";
+  if (g_strcmp0(gtk_label_get_label(GTK_LABEL(empty)),title)) gtk_label_set_label(GTK_LABEL(empty),title);
+}
+
 // A drop-down lists the items that aren't hidden: the index of each.
 static NSArray *popupListedIndices(NSPopUpButton *popup)
 {
@@ -717,6 +748,29 @@ static void pullDownActivated(GtkWidget *widget,gpointer bridge)
   if(popover) gtk_popover_popdown(GTK_POPOVER(popover));
   [(GTK4AdwaitaView *)bridge activate:widget];
 }
+/* AppKit tells a pop-up's observers before it opens, so they can fill its
+   menu then, as TextMate fills its grammar and symbol menus. The theme does
+   the same before GTK opens one, and shows the menu as it is then. */
+static void popUpWillOpen(GtkWidget *widget,gpointer bridge)
+{
+  NSPopUpButton *popup=g_object_get_data(G_OBJECT(widget),"appkit-view");
+  if(![popup isKindOfClass:[NSPopUpButton class]]) return;
+  NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
+  [center postNotificationName:NSPopUpButtonCellWillPopUpNotification object:[popup cell]];
+  [center postNotificationName:NSPopUpButtonWillPopUpNotification object:popup];
+  [(GTK4AdwaitaView *)bridge synchronize];
+}
+// A drop-down opens when its button is released, after the press.
+static void dropDownPressed(GtkGestureClick *gesture,int presses,double x,double y,gpointer bridge)
+{ popUpWillOpen(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture)),bridge); }
+static void pullDownWillOpen(GtkMenuButton *button,gpointer bridge)
+{ GTK4_GUARD(popUpWillOpen(GTK_WIDGET(button),bridge);) }
+static void menuPopUpClicked(GtkWidget *button,gpointer bridge)
+{
+  popUpWillOpen(button,bridge);
+  NSPopUpButton *popup=g_object_get_data(G_OBJECT(button),"appkit-view");
+  GTK4AdwaitaShowMenuAtWidget([popup menu],button,NULL);
+}
 
 static void releaseObject(gpointer object);
 // Idle commits run after GTK has finished updating selection/text or a drag.
@@ -1012,6 +1066,29 @@ static void buttonContent(GtkWidget *widget, NSString *title, NSImage *image,
     && bezel!=NSRecessedBezelStyle && bezel!=NSDisclosureBezelStyle);
 }
 
+// A menu pop-up shows the item a pop-up shows (its own, or the selected one)
+// and an arrow, as GtkMenuButton.
+static void menuPopUpContent(GtkWidget *button,NSPopUpButton *popup,CGFloat scale)
+{
+  id<NSMenuItem> item=[[popup cell] usesItemFromMenu]?[popup selectedItem]:[[popup cell] menuItem];
+  NSString *title=[item title]?:@"";
+  NSImage *image=[item image];
+  buttonContent(button,title,image,image?([title length]?NSImageLeft:NSImageOnly):NSNoImage,
+    NSRoundRectBezelStyle,NSControlBorderShapeAutomatic,[popup isBordered],scale);
+  GtkWidget *child=gtk_button_get_child(GTK_BUTTON(button));
+  if(child && g_object_get_data(G_OBJECT(child),"appkit-popup-arrow")) return;
+  GtkWidget *box=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+  g_object_set_data(G_OBJECT(box),"appkit-popup-arrow",GINT_TO_POINTER(1));
+  if(child) {
+    g_object_ref(child);
+    gtk_button_set_child(GTK_BUTTON(button),NULL);
+    gtk_box_append(GTK_BOX(box),child);
+    g_object_unref(child);
+  }
+  gtk_box_append(GTK_BOX(box),gtk_image_new_from_icon_name("pan-down-symbolic"));
+  gtk_button_set_child(GTK_BUTTON(button),box);
+}
+
 static void pathContent(GtkWidget *widget,NSPathControl *path,gpointer bridge,CGFloat scale)
 {
   NSMutableArray *signature=[NSMutableArray array];
@@ -1183,7 +1260,8 @@ static NSArray *structure(NSView *view)
   }
   if ([view isKindOfClass:[NSSegmentedControl class]])
     return @[@([(NSSegmentedControl *)view segmentCount]), @([(NSSegmentedControl *)view trackingMode])];
-  if ([view isKindOfClass:[NSPopUpButton class]]) return @[@([(NSPopUpButton *)view pullsDown])];
+  if ([view isKindOfClass:[NSPopUpButton class]])
+    return @[@([(NSPopUpButton *)view pullsDown]), @(menuPopUp((NSPopUpButton *)view))];
   if ([view isKindOfClass:[NSButton class]]) {
     NSButtonCell *cell = [(NSButton *)view cell];
     return @[[[cell image] name] ?: @"", @([cell showsStateBy])];
@@ -1354,9 +1432,9 @@ void GTK4AdwaitaEndSupportPass(void)
   }
   BOOL wrapped=customView(view);
   if (!control && !containerView(view) && !wrapped) return NO;
-  if ([view isKindOfClass:[NSPopUpButton class]]) {
+  if ([view isKindOfClass:[NSPopUpButton class]] && !menuPopUp((NSPopUpButton *)view)) {
     for (id<NSMenuItem> item in [(NSPopUpButton *)view itemArray])
-      if ([item hasSubmenu] || (![(NSPopUpButton *)view pullsDown] && ([item image] && [item image] != [NSImage imageNamed:@"common_Nibble"]))) return NO;
+      if (![(NSPopUpButton *)view pullsDown] && ([item image] && [item image] != [NSImage imageNamed:@"common_Nibble"])) return NO;
   }
   // Explicit context menus keep the existing menu-tracking path for now.
   if ([view isKindOfClass:[NSButton class]] && ![view isKindOfClass:[NSPopUpButton class]] && [view menu]) return NO;
@@ -1873,8 +1951,14 @@ void GTK4AdwaitaEndSupportPass(void)
       gtk_picture_set_content_fit(GTK_PICTURE(widget), GTK_CONTENT_FIT_CONTAIN);
     }
   } else if ([view isKindOfClass:[NSPopUpButton class]]) {
-    if([(NSPopUpButton *)view pullsDown]) widget=gtk_menu_button_new();
-    else {
+    if(menuPopUp((NSPopUpButton *)view)) {
+      widget=gtk_button_new();
+      g_object_set_data(G_OBJECT(widget),"appkit-menu-popup",GINT_TO_POINTER(1));
+      g_signal_connect(widget,"clicked",G_CALLBACK(menuPopUpClicked),self);
+    } else if([(NSPopUpButton *)view pullsDown]) {
+      widget=gtk_menu_button_new();
+      gtk_menu_button_set_create_popup_func(GTK_MENU_BUTTON(widget),pullDownWillOpen,self,NULL);
+    } else {
     // Initialize the model before GtkConstraintLayout measures the widget;
     // an empty dropdown has a different minimum from its populated control.
     GtkStringList *strings=gtk_string_list_new(NULL);
@@ -1891,6 +1975,12 @@ void GTK4AdwaitaEndSupportPass(void)
     gtk_drop_down_set_list_factory(GTK_DROP_DOWN(widget), factory);
     g_object_unref(factory);
     g_signal_connect(widget, "notify::selected", G_CALLBACK(dropdownChanged), self);
+    GtkGesture *press=gtk_gesture_click_new();
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(press),GTK_PHASE_CAPTURE);
+    g_signal_connect(press,"pressed",G_CALLBACK(dropDownPressed),self);
+    gtk_widget_add_controller(widget,GTK_EVENT_CONTROLLER(press));
+    g_signal_connect(widget,"activate",G_CALLBACK(popUpWillOpen),self);
+    dropDownEmptyTitle(widget,popup);
     }
     compactControl(widget,_scale,GTK4AdwaitaInputHeight);
   } else if ([view isKindOfClass:[NSSwitch class]]) {
@@ -2697,6 +2787,7 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
       }
     } else if ([view isKindOfClass:[NSPopUpButton class]]) {
       NSPopUpButton *popup = (id)view;
+      if (g_object_get_data(G_OBJECT(widget),"appkit-menu-popup")) { menuPopUpContent(widget,popup,_scale); continue; }
       NSMutableArray *signature = [NSMutableArray array];
       for (id<NSMenuItem> item in [popup itemArray])
         [signature addObject:@[[item title] ?: @"", @([item isEnabled]), @([item isSeparatorItem]), @(popupItemHidden(item))]];
@@ -2737,6 +2828,7 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
         g_object_set_data_full(G_OBJECT(widget), "appkit-popup-items", [signature copy], releaseObject);
       }
       gtk_drop_down_set_selected(GTK_DROP_DOWN(widget), popupListPosition(popup, [popup indexOfSelectedItem]));
+      dropDownEmptyTitle(widget, popup);
     } else if ([view isKindOfClass:[NSSwitch class]]) {
       gtk_switch_set_active(GTK_SWITCH(widget), [(NSSwitch *)view integerValue] != NSOffState);
     } else if ([view isKindOfClass:[NSSegmentedControl class]]) {
