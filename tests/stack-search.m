@@ -92,7 +92,10 @@ int main(int argc, char **argv, char **env)
   [slider setMinValue:0]; [slider setMaxValue:1]; [slider setDoubleValue:.5];
   NSButton *zoom=[[[NSButton alloc] initWithFrame:NSMakeRect(0,0,40,24)] autorelease];
   [zoom setTitle:@"Fit"];
-  NSStackView *barStack=[NSStackView stackViewWithViews:@[slider,zoom]];
+  // A separator made without a frame, as in code, between the two.
+  NSBox *divider=[[[NSBox alloc] initWithFrame:NSZeroRect] autorelease];
+  [divider setBoxType:NSBoxSeparator];
+  NSStackView *barStack=[NSStackView stackViewWithViews:@[slider,divider,zoom]];
   [barStack setFrame:NSMakeRect(0,0,300,30)];
   [bar addSubview:barStack]; pin(barStack,bar);
 
@@ -115,6 +118,14 @@ int main(int argc, char **argv, char **env)
   [window makeKeyAndOrderFront:nil]; pump(.5);
   GTK4AdwaitaWindowDecorationView *host=(id)[content superview];
   GTK4AdwaitaControls *peers=host->_nativeControls;
+
+  // A separator a stack view arranges crosses it, and spans it across.
+  GtkWidget *nativeDivider=[peers widgetForView:divider];
+  CHECK(GTK_IS_SEPARATOR(nativeDivider)
+    && gtk_orientable_get_orientation(GTK_ORIENTABLE(nativeDivider))==GTK_ORIENTATION_VERTICAL,
+    @"a separator in a horizontal stack view is vertical");
+  CHECK(gtk_widget_get_valign(nativeDivider)==GTK_ALIGN_FILL && gtk_widget_get_height(nativeDivider)>10,
+    @"the separator spans the stack view's height");
 
   // Stack view: one GtkBox holding its views in order.
   GtkWidget *box=[peers widgetForView:stack];

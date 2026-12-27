@@ -1651,9 +1651,15 @@ void GTK4AdwaitaEndSupportPass(void)
   }
   else if ([view isKindOfClass:[NSBox class]]) {
     NSBox *box=(id)view;
-    if(box.boxType==NSBoxSeparator)
-      widget=gtk_separator_new(NSWidth(box.bounds)>=NSHeight(box.bounds)?GTK_ORIENTATION_HORIZONTAL:GTK_ORIENTATION_VERTICAL);
-    else {
+    if(box.boxType==NSBoxSeparator) {
+      // A separator a stack view arranges divides its views: it crosses the
+      // stack, whatever frame it was made with. Others follow their frame.
+      NSStackView *stack=[box.superview isKindOfClass:[NSStackView class]]
+        && [[(NSStackView *)box.superview arrangedSubviews] containsObject:box]?(id)box.superview:nil;
+      BOOL horizontal=stack?stack.orientation==NSUserInterfaceLayoutOrientationVertical
+        :NSWidth(box.bounds)>=NSHeight(box.bounds);
+      widget=gtk_separator_new(horizontal?GTK_ORIENTATION_HORIZONTAL:GTK_ORIENTATION_VERTICAL);
+    } else {
       widget=box.borderType==NSNoBorder?gtk_box_new(GTK_ORIENTATION_VERTICAL,0)
         :gtk_frame_new(box.titlePosition==NSNoTitle?NULL:(box.title?:@"").UTF8String);
       if(box.contentView) {
@@ -2172,6 +2178,8 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
   NSLayoutPriority stackHugging=[stack huggingPriorityForOrientation:crossAxis];
   stackHugging=stackHugging<=0?NSLayoutPriorityDefaultLow-0.00001:MIN(stackHugging,NSLayoutPriorityRequired-1);
   if (stackHugging>[child contentHuggingPriorityForOrientation:crossAxis]) cross=GTK_ALIGN_FILL;
+  // A separator between the views spans the stack across (see build:).
+  if ([child isKindOfClass:[NSBox class]] && [(NSBox *)child boxType]==NSBoxSeparator) cross=GTK_ALIGN_FILL;
   if (horizontal) gtk_widget_set_valign(outer,cross); else gtk_widget_set_halign(outer,cross);
   if (horizontal) gtk_widget_set_halign(outer,expands?GTK_ALIGN_FILL:GTK_ALIGN_START);
   else gtk_widget_set_valign(outer,expands?GTK_ALIGN_FILL:GTK_ALIGN_START);
