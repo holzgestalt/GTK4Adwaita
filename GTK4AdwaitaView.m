@@ -763,6 +763,7 @@ static gboolean sliderEvent(GtkEventControllerLegacy *controller,GdkEvent *event
   }
   return FALSE;
 }
+GTK4_GUARDED_EVENT(sliderEvent)
 static void stepperChanged(GtkSpinButton *widget,gpointer bridge)
 { [(GTK4AdwaitaView *)bridge stepperChanged:GTK_WIDGET(widget)]; }
 static gboolean stepperEvent(GtkEventControllerLegacy *controller,GdkEvent *event,gpointer unused)
@@ -777,6 +778,7 @@ static gboolean stepperEvent(GtkEventControllerLegacy *controller,GdkEvent *even
   }
   return FALSE;
 }
+GTK4_GUARDED_EVENT(stepperEvent)
 static guint decimalDigits(double value)
 {
   for(guint digits=0;digits<8;digits++,value*=10)
@@ -1743,7 +1745,7 @@ void GTK4AdwaitaEndSupportPass(void)
       g_signal_connect(widget,"value-changed",G_CALLBACK(stepperChanged),self);
       GtkEventController *events=gtk_event_controller_legacy_new();
       gtk_event_controller_set_propagation_phase(events,GTK_PHASE_CAPTURE);
-      g_signal_connect(events,"event",G_CALLBACK(stepperEvent),NULL);
+      GTK4_CONNECT_EVENT(events,stepperEvent,NULL);
       gtk_widget_add_controller(widget,events);
     }
   } else if ([view isKindOfClass:[NSSlider class]]) {
@@ -1754,7 +1756,7 @@ void GTK4AdwaitaEndSupportPass(void)
     g_signal_connect(widget,"value-changed",G_CALLBACK(sliderChanged),self);
     GtkEventController *events=gtk_event_controller_legacy_new();
     gtk_event_controller_set_propagation_phase(events,GTK_PHASE_CAPTURE);
-    g_signal_connect(events,"event",G_CALLBACK(sliderEvent),NULL);
+    GTK4_CONNECT_EVENT(events,sliderEvent,NULL);
     gtk_widget_add_controller(widget,events);
   } else if ([view isKindOfClass:[NSColorWell class]]) {
 #if GTK_CHECK_VERSION(4,10,0)

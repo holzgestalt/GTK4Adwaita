@@ -4,7 +4,14 @@
 
 /* An exception raised in a handler GTK calls stops at the guard: GLib's
    emission returns normally and the object's next emission still works. */
-static int calls, swappedCalls, sources;
+static int calls, swappedCalls, sources, events;
+
+static gboolean legacyEvent(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data)
+{
+  if (++events == 1) [NSException raise:NSInvalidArgumentException format:@"event"];
+  return TRUE;
+}
+GTK4_GUARDED_EVENT(legacyEvent)
 
 static void throwingChanged(GtkAdjustment *adjustment, gpointer data)
 {
@@ -39,6 +46,16 @@ int main(void)
     gtk_adjustment_set_value(adjustment, 10);
     if (swappedCalls != 3) { fprintf(stderr, "guard: disconnect by data failed\n"); return 1; }
     g_object_unref(adjustment);
+
+    // GTK's event marshaller accepts a GdkEvent even when libffi cannot.
+    GtkEventController *controller = gtk_event_controller_legacy_new();
+    gboolean handled = FALSE;
+    GTK4_CONNECT_EVENT(controller, legacyEvent, NULL);
+    g_signal_emit_by_name(controller, "event", NULL, &handled);
+    if (handled) { fprintf(stderr, "guard: exception handled an event\n"); return 1; }
+    g_signal_emit_by_name(controller, "event", NULL, &handled);
+    if (!handled || events != 2) { fprintf(stderr, "guard: event handler failed\n"); return 1; }
+    g_object_unref(controller);
 
     // A guarded source that raises is removed, and the loop goes on.
     g_idle_add(throwingSourceGuarded, NULL);

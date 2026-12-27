@@ -21,6 +21,15 @@ static inline void GTK4AdwaitaReportException(NSException *exception)
 #define GTK4_GUARD(...) \
   @try { __VA_ARGS__ } @catch (NSException *gtk4Exception) { GTK4AdwaitaReportException(gtk4Exception); }
 
+/* GdkEvent is a fundamental type the generic GLib marshaller cannot pass
+   through libffi. Let GTK marshal the legacy controller's event signal
+   and catch exceptions in the typed callback instead. */
+#define GTK4_GUARDED_EVENT(function) \
+  static gboolean function##Guarded(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data) \
+  { GTK4_GUARD(return function(controller, event, data);) return FALSE; }
+#define GTK4_CONNECT_EVENT(controller, function, data) \
+  g_signal_connect_data(controller, "event", G_CALLBACK(function##Guarded), data, NULL, 0)
+
 __attribute__((unused)) static void GTK4AdwaitaGuardedMarshal(GClosure *closure, GValue *result, guint count,
   const GValue *values, gpointer hint, gpointer data)
 {

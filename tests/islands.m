@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/CALayer.h>
 #import "GTK4AdwaitaWindow.h"
 #import "GTK4AdwaitaControls.h"
 #import "GTK4AdwaitaView.h"
@@ -32,6 +33,16 @@
 - (void)setFrameSize:(NSSize)size
 {
   [self setFrame:NSMakeRect(NSMinX(self.frame),NSMinY(self.frame),size.width,size.height)];
+}
+@end
+
+@interface LayerItem : NSView
+@end
+@implementation LayerItem
+- (void)layout
+{
+  [super layout];
+  [self.layer.sublayers.firstObject setFrame:self.bounds];
 }
 @end
 
@@ -129,6 +140,11 @@ int main(int argc, char **argv)
   FrameDocument *document=[[[FrameDocument alloc] initWithFrame:NSMakeRect(0,0,120,150)] autorelease];
   NSTextField *label=[[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,60,24)] autorelease];
   [document addSubview:label];
+  LayerItem *cell=[[[LayerItem alloc] initWithFrame:NSMakeRect(65,10,20,20)] autorelease];
+  [cell setWantsLayer:YES];
+  CALayer *canvas=[CALayer layer];
+  [cell.layer addSublayer:canvas];
+  [document addSubview:cell];
   [scroll setDocumentView:document];
   [right addSubview:scroll];
   [document setFrameSize:NSMakeSize(120,160)];
@@ -137,6 +153,13 @@ int main(int argc, char **argv)
   CHECK([peers widgetForView:label]==NULL, @"the document owns its items");
   CHECK(NSEqualPoints(label.frame.origin,NSMakePoint(7,11)), @"the document's item frame survives GTK placement");
   CHECK([peers widgetForView:plain]==nativePlain, @"the sidebar stays native");
+  // The document resizes its cells directly as the grid zoom changes.
+  [cell setFrame:NSMakeRect(65,10,45,50)];
+  pump(.3);
+  CHECK(NSEqualRects(canvas.frame,cell.bounds), @"a growing cell lays out its drawing layer");
+  [cell setFrameSize:NSMakeSize(25,25)];
+  pump(.3);
+  CHECK(NSEqualRects(canvas.frame,cell.bounds), @"a shrinking cell lays out its drawing layer");
   [scroll removeFromSuperview];
   NSView *grid=[[[NSView alloc] initWithFrame:NSMakeRect(0,0,120,1500)] autorelease];
   for (int i=0;i<150;i++) {
