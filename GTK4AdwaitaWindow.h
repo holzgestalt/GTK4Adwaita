@@ -46,6 +46,14 @@ GtkWidget *GTK4AdwaitaWindowContent(GtkWindow *host);
   BOOL _awaitingHostSize;
   gint64 _shownTime;
   gint64 _layoutChangeFrame, _layoutChangeTime;
+  // What the native controls last mirrored: AppKit's view changes, GTK's
+  // frame, the body's place and the scale. While all stay, the controls
+  // are mirrored again only after a while.
+  BOOL _hasMirrored;
+  NSUInteger _mirroredChanges;
+  gint64 _mirroredFrame, _mirroredTime;
+  graphene_rect_t _mirroredBody;
+  CGFloat _mirroredFactor;
   NSArray *_shownLayout;
   NSSize _lastHostSize;
   NSSize _requestedHostSize;

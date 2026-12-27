@@ -1021,13 +1021,41 @@ static void collectLayout(NSView *view, NSMutableArray *out, int depth)
       _hasMenuBodyOffset = YES;
       [self alignHostedMenuWithNativeToolbar:nativeToolbar];
     }
-    NSMutableArray *nativeRects = [NSMutableArray arrayWithArray:[_nativeControls update]];
-    BOOL fallbackNeeded=hasMenu || [self titlebarAccessoryArea] || (hasToolbar && !nativeToolbar)
-      || !GSNativeViewPeerForView(window.contentView);
-    gtk_widget_set_visible(_appKitClip,fallbackNeeded);
-    for (GTK4AdwaitaTable *peer in [_nativeTables allObjects]) {
-      if ([peer update] && !NSIsEmptyRect([peer hostRect]))
-        [nativeRects addObject:[NSValue valueWithRect:[peer hostRect]]];
+    // Mirroring every control costs as much when nothing changed, so it
+    // waits while AppKit's views and GTK's frame stay the same, up to a
+    // tenth of a second for what neither reports.
+    NSUInteger changes = GSViewChangeCount();
+    GdkFrameClock *frameClock = gtk_widget_get_frame_clock(_host);
+    gint64 frameCount = frameClock ? gdk_frame_clock_get_frame_counter(frameClock) : -1;
+    CGFloat mirrorFactor = [window userSpaceScaleFactor] / MAX(1, gtk_widget_get_scale_factor(_host));
+    gint64 mirrorTime = g_get_monotonic_time();
+    BOOL unchanged = _hasMirrored && hasBody && changes == _mirroredChanges && frameCount == _mirroredFrame
+      && graphene_rect_equal(&body, &_mirroredBody) && fabs(mirrorFactor - _mirroredFactor) < .001
+      && mirrorTime - _mirroredTime < 100 * G_TIME_SPAN_MILLISECOND;
+    NSMutableArray *nativeRects;
+    if (unchanged) {
+      nativeRects = [NSMutableArray arrayWithArray:_nativeRegions ?: @[]];
+    } else {
+      GTK4AdwaitaBeginSupportPass();
+      @try {
+        nativeRects = [NSMutableArray arrayWithArray:[_nativeControls update]];
+        BOOL fallbackNeeded=hasMenu || [self titlebarAccessoryArea] || (hasToolbar && !nativeToolbar)
+          || !GSNativeViewPeerForView(window.contentView);
+        gtk_widget_set_visible(_appKitClip,fallbackNeeded);
+        for (GTK4AdwaitaTable *peer in [_nativeTables allObjects]) {
+          if ([peer update] && !NSIsEmptyRect([peer hostRect]))
+            [nativeRects addObject:[NSValue valueWithRect:[peer hostRect]]];
+        }
+      } @finally {
+        GTK4AdwaitaEndSupportPass();
+      }
+      // What mirroring changed itself is mirrored already.
+      _hasMirrored = hasBody;
+      _mirroredChanges = GSViewChangeCount();
+      _mirroredFrame = frameCount;
+      _mirroredBody = body;
+      _mirroredFactor = mirrorFactor;
+      _mirroredTime = mirrorTime;
     }
     if (!gtk_widget_get_mapped(_host)) return;
     NSSize minSize = [window minSize];

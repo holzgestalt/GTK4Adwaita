@@ -1285,7 +1285,30 @@ static void stackSlotChildVisible(GObject *child,GParamSpec *spec,gpointer slot)
 @end
 
 @implementation GTK4AdwaitaView
+/* Whether a view can be shown natively looks at its whole subtree, and the
+   window's update asks it for each view on its way down: during one update
+   the answers are kept, so each subtree is checked once. */
+static NSMapTable *supportAnswers;
+static int supportPasses;
+void GTK4AdwaitaBeginSupportPass(void)
+{
+  if (supportPasses++ == 0)
+    supportAnswers = NSCreateMapTable(NSNonOwnedPointerMapKeyCallBacks, NSIntegerMapValueCallBacks, 256);
+}
+void GTK4AdwaitaEndSupportPass(void)
+{
+  if (supportPasses > 0 && --supportPasses == 0) { NSFreeMapTable(supportAnswers); supportAnswers = NULL; }
+}
 + (BOOL)supportsView:(NSView *)view
+{
+  if (!supportAnswers) return [self checkSupportOfView:view];
+  intptr_t answer = (intptr_t)NSMapGet(supportAnswers, view);
+  if (answer) return answer == 2;
+  BOOL supported = [self checkSupportOfView:view];
+  NSMapInsert(supportAnswers, view, (void *)(intptr_t)(supported ? 2 : 1));
+  return supported;
+}
++ (BOOL)checkSupportOfView:(NSView *)view
 {
   if ([view respondsToSelector:@selector(gtk4NativeWidget)]) return YES;
   if ([view isKindOfClass:[NSTableView class]] && g_strcmp0(g_getenv("GTK4_NATIVE_TABLES"),"0")==0) return NO;
@@ -2470,7 +2493,10 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
         NSTabViewItem *item=items[i];
         NSString *name=[NSString stringWithFormat:@"tab-%lu",(unsigned long)i];
         GtkWidget *page=gtk_stack_get_child_by_name(GTK_STACK(stack),name.UTF8String);
-        gtk_stack_page_set_title(gtk_stack_get_page(GTK_STACK(stack),page),(item.label?:@"").UTF8String);
+        // Setting a title notifies GTK even when it is the same one.
+        GtkStackPage *stackPage=gtk_stack_get_page(GTK_STACK(stack),page);
+        const char *title=(item.label?:@"").UTF8String;
+        if(g_strcmp0(gtk_stack_page_get_title(stackPage),title)!=0) gtk_stack_page_set_title(stackPage,title);
         if(item==tabs.selectedTabViewItem && gtk_stack_get_visible_child(GTK_STACK(stack))!=page)
           gtk_stack_set_visible_child(GTK_STACK(stack),page);
       }

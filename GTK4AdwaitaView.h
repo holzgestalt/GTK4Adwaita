@@ -56,6 +56,7 @@ BOOL GTK4AdwaitaIsStandardTableCell(NSView *view);
   BOOL _borrowedRoot;
 }
 + (BOOL)supportsView:(NSView *)view;
++ (BOOL)checkSupportOfView:(NSView *)view;
 - (id)initWithView:(NSView *)view scale:(CGFloat)scale;
 - (GtkWidget *)widget;
 - (NSView *)view;
@@ -64,3 +65,8 @@ BOOL GTK4AdwaitaIsStandardTableCell(NSView *view);
 - (void)invalidate;
 - (NSRect)configurationFrameForView:(NSView *)view;
 @end
+
+/* Between these, +supportsView: answers each view once. Nested calls are
+   counted; the answers are dropped when the outermost pass ends. */
+void GTK4AdwaitaBeginSupportPass(void);
+void GTK4AdwaitaEndSupportPass(void);
