@@ -20,6 +20,65 @@ typedef NS_ENUM(NSInteger, WKErrorCode) {
 @interface WKNavigation : NSObject
 @end
 
+typedef NS_ENUM(NSInteger, WKNavigationType) {
+    WKNavigationTypeLinkActivated,
+    WKNavigationTypeFormSubmitted,
+    WKNavigationTypeBackForward,
+    WKNavigationTypeReload,
+    WKNavigationTypeFormResubmitted,
+    WKNavigationTypeOther = -1,
+};
+
+typedef NS_ENUM(NSInteger, WKNavigationActionPolicy) {
+    WKNavigationActionPolicyCancel,
+    WKNavigationActionPolicyAllow,
+};
+
+// What a page asks to load, for the navigation delegate to decide on.
+@interface WKNavigationAction : NSObject
+@property (nonatomic, readonly, copy) NSURLRequest *request;
+@property (nonatomic, readonly) WKNavigationType navigationType;
+@end
+
+typedef NS_ENUM(NSInteger, WKUserScriptInjectionTime) {
+    WKUserScriptInjectionTimeAtDocumentStart,
+    WKUserScriptInjectionTimeAtDocumentEnd,
+};
+
+@interface WKUserScript : NSObject <NSCopying>
+- (instancetype)initWithSource:(NSString *)source
+                 injectionTime:(WKUserScriptInjectionTime)injectionTime
+              forMainFrameOnly:(BOOL)forMainFrameOnly;
+@property (nonatomic, readonly, copy) NSString *source;
+@property (nonatomic, readonly) WKUserScriptInjectionTime injectionTime;
+@property (nonatomic, readonly, getter=isForMainFrameOnly) BOOL forMainFrameOnly;
+@end
+
+@class WKUserContentController;
+
+// A message a page sent with window.webkit.messageHandlers.<name>.postMessage().
+@interface WKScriptMessage : NSObject
+@property (nonatomic, readonly) id body;
+@property (nonatomic, readonly, weak) WKWebView *webView;
+@property (nonatomic, readonly, copy) NSString *name;
+@end
+
+@protocol WKScriptMessageHandler <NSObject>
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message;
+@end
+
+// The scripts the app adds to its pages and the handlers of their messages.
+// They are kept here; WebKitGTK doesn't run or deliver them yet.
+@interface WKUserContentController : NSObject
+@property (nonatomic, readonly, copy) NSArray<WKUserScript *> *userScripts;
+- (void)addUserScript:(WKUserScript *)userScript;
+- (void)removeAllUserScripts;
+- (void)addScriptMessageHandler:(id<WKScriptMessageHandler>)scriptMessageHandler name:(NSString *)name;
+- (void)removeScriptMessageHandlerForName:(NSString *)name;
+- (void)removeAllScriptMessageHandlers;
+@end
+
 @interface WKPreferences : NSObject
 /** Whether the page's own scripts run.  As on macOS, scripts passed to
  * -evaluateJavaScript:completionHandler: run either way.  Default: YES. */
@@ -28,6 +87,7 @@ typedef NS_ENUM(NSInteger, WKErrorCode) {
 
 @interface WKWebViewConfiguration : NSObject <NSCopying>
 @property (nonatomic, strong) WKPreferences *preferences;
+@property (nonatomic, strong) WKUserContentController *userContentController;
 @end
 
 @protocol WKNavigationDelegate <NSObject>
@@ -37,6 +97,9 @@ typedef NS_ENUM(NSInteger, WKErrorCode) {
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation;
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error;
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error;
+// Not asked yet: pages load what they link to.
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
+    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler;
 @end
 
 @interface WKWebView : NSView
@@ -58,4 +121,5 @@ typedef NS_ENUM(NSInteger, WKErrorCode) {
  * Without WebKitGTK it fails with WKErrorUnknown. */
 - (void)evaluateJavaScript:(NSString *)javaScriptString
          completionHandler:(void (^)(id result, NSError *error))completionHandler;
+- (void)stopLoading;
 @end

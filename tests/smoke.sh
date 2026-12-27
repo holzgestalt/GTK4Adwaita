@@ -30,3 +30,9 @@ for test in resize islands layout cross layers; do
   env -u DISPLAY GDK_BACKEND=wayland G_DEBUG=fatal-criticals \
     timeout 15s "$build_dir/$test" -GSBackend wayland
 done
+# The WebKit adapter, as applications compile it, without WebKitGTK.
+"${OBJC:-clang}" "${objc_flags[@]}" -fobjc-arc -fblocks $(pkg-config --cflags gtk4) -ICompatibility \
+  -include Compatibility/FontToolsPlatform.h tests/webkit.m Compatibility/FontToolsPlatform.m \
+  "${link_flags[@]}" "${gui_libs[@]}" $(pkg-config --libs gtk4) -lgnustep-corebase -ldispatch -lz \
+  -o "$build_dir/webkit"
+"$build_dir/webkit"

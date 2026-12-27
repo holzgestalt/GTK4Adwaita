@@ -12,6 +12,72 @@ NSString * const WKErrorDomain = @"WKErrorDomain";
 @implementation WKNavigation
 @end
 
+@implementation WKNavigationAction
+@end
+
+@implementation WKUserScript
+- (instancetype)initWithSource:(NSString *)source
+                 injectionTime:(WKUserScriptInjectionTime)injectionTime
+              forMainFrameOnly:(BOOL)forMainFrameOnly {
+    if ((self = [super init])) {
+        _source = [source copy];
+        _injectionTime = injectionTime;
+        _forMainFrameOnly = forMainFrameOnly;
+    }
+    return self;
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    return self;	// Immutable.
+}
+@end
+
+@implementation WKScriptMessage
+@end
+
+@implementation WKUserContentController {
+    NSMutableArray<WKUserScript *> *_scripts;
+    NSMutableDictionary<NSString *, id<WKScriptMessageHandler>> *_handlers;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _scripts = [NSMutableArray array];
+        _handlers = [NSMutableDictionary dictionary];
+    }
+    return self;
+}
+
+- (NSArray<WKUserScript *> *)userScripts {
+    return [_scripts copy];
+}
+
+- (void)addUserScript:(WKUserScript *)userScript {
+    if (userScript) [_scripts addObject:userScript];
+}
+
+- (void)removeAllUserScripts {
+    [_scripts removeAllObjects];
+}
+
+- (void)addScriptMessageHandler:(id<WKScriptMessageHandler>)scriptMessageHandler name:(NSString *)name {
+    if (!scriptMessageHandler || !name) return;
+    if (_handlers[name]) {
+        [NSException raise:NSInvalidArgumentException format:@"There is already a script message handler named %@", name];
+    }
+    // WebKit keeps its handlers, as here.
+    _handlers[name] = scriptMessageHandler;
+}
+
+- (void)removeScriptMessageHandlerForName:(NSString *)name {
+    if (name) [_handlers removeObjectForKey:name];
+}
+
+- (void)removeAllScriptMessageHandlers {
+    [_handlers removeAllObjects];
+}
+@end
+
 @interface WKWebView ()
 - (void)applyPreferences;
 @end
@@ -40,13 +106,17 @@ NSString * const WKErrorDomain = @"WKErrorDomain";
 
 @implementation WKWebViewConfiguration
 - (instancetype)init {
-    if ((self = [super init])) _preferences = [WKPreferences new];
+    if ((self = [super init])) {
+        _preferences = [WKPreferences new];
+        _userContentController = [WKUserContentController new];
+    }
     return self;
 }
 
 - (id)copyWithZone:(NSZone *)zone {
     WKWebViewConfiguration *copy = [[[self class] allocWithZone:zone] init];
     copy.preferences = _preferences;
+    copy.userContentController = _userContentController;	// Shared, as WebKit's is.
     return copy;
 }
 @end
@@ -142,6 +212,7 @@ static void releaseBrowser(gpointer data) { id owner = (__bridge_transfer id)dat
     NSURL *_baseURL;
     WKNavigation *_pendingNavigation;	// Asked for, not yet started.
     WKNavigation *_navigation;		// Started, not yet finished.
+    BOOL _transparent;			// The page has no background.
 #ifdef GTK4_NATIVE_WEBKIT
     WebKitWebView *_webView;
 #else
@@ -270,6 +341,7 @@ static void releaseBrowser(gpointer data) { id owner = (__bridge_transfer id)dat
     g_signal_connect(widget, "load-changed", G_CALLBACK(loadChanged), (__bridge void *)self);
     g_signal_connect(widget, "load-failed", G_CALLBACK(loadFailed), (__bridge void *)self);
     [self applyPreferences];
+    [self setDrawsBackground:!_transparent];
     [self applyLoad];
     return widget;
 #else
@@ -320,6 +392,28 @@ static void releaseBrowser(gpointer data) { id owner = (__bridge_transfer id)dat
     _pendingNavigation = navigation;
     [self applyLoad];
     return navigation;
+}
+
+- (void)stopLoading {
+    _pendingNavigation = nil;
+#ifdef GTK4_NATIVE_WEBKIT
+    if (_webView) webkit_web_view_stop_loading(_webView);
+#endif
+}
+
+// macOS's web views take this key, though they don't declare it.
+- (BOOL)drawsBackground {
+    return !_transparent;
+}
+
+- (void)setDrawsBackground:(BOOL)flag {
+    _transparent = !flag;
+#ifdef GTK4_NATIVE_WEBKIT
+    if (_webView && _transparent) {
+        GdkRGBA clear = { 0, 0, 0, 0 };
+        webkit_web_view_set_background_color(_webView, &clear);
+    }
+#endif
 }
 
 - (void)evaluateJavaScript:(NSString *)javaScriptString
