@@ -121,12 +121,26 @@ int main(int argc, char **argv)
   if (list) gtk_popover_popdown(GTK_POPOVER(list));
   pump(.3);
 
+  // Opening it again empties the menu, the selected item with it, and fills
+  // it anew; then the user chooses an item. TextMate crashed here when the
+  // cell still selected the removed item.
+  g_signal_emit_by_name(dropDown, "activate");
+  pump(.3);
+  CHECK(filler->opened==2 && [[grammar selectedItem] menu]==[grammar menu],
+    @"the selected item is one of the filled menu");
+  list=findType(dropDown, GTK_TYPE_POPOVER);
+  if (list) gtk_popover_popdown(GTK_POPOVER(list));
+  gtk_drop_down_set_selected(GTK_DROP_DOWN(dropDown), 2);
+  pump(.3);
+  CHECK([[grammar titleOfSelectedItem] isEqual:@"Python"] && [[grammar selectedItem] state]==NSOnState
+    && [[grammar itemAtIndex:1] state]==NSOffState, @"choosing an item of the filled menu selects it");
+
   // So does opening the pull-down.
   GtkWidget *menuButton=[peers widgetForView:tabSize];
   CHECK(GTK_IS_MENU_BUTTON(menuButton), @"the pull-down is a menu button");
   gtk_menu_button_popup(GTK_MENU_BUTTON(menuButton));
   pump(.3);
-  CHECK(filler->opened==2, @"the pull-down tells it will pop up");
+  CHECK(filler->opened==3, @"the pull-down tells it will pop up");
   gtk_menu_button_popdown(GTK_MENU_BUTTON(menuButton));
   pump(.3);
 
@@ -143,7 +157,7 @@ int main(int argc, char **argv)
     @"and an arrow");
   g_signal_emit_by_name(button, "clicked");
   pump(.3);
-  CHECK(filler->opened==3, @"the action pop-up tells it will pop up");
+  CHECK(filler->opened==4, @"the action pop-up tells it will pop up");
   CHECK([actions numberOfItems]==1 && [[actions itemAtIndex:0] hasSubmenu], @"its menu was filled");
   GtkWidget *popover=findType(button, GTK_TYPE_POPOVER_MENU);
   CHECK(popover && gtk_widget_get_mapped(popover), @"the button opens its menu");
