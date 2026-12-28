@@ -742,12 +742,12 @@ static void setNativeColors(NSColorList *list, GtkWidget *widget)
 - (void)rightMouseDisplay:(NSMenu *)menu forEvent:(NSEvent *)event
 {
   NSPoint point = [[event window] convertBaseToScreen:[event locationInWindow]];
-  if (!_available || !GTK4ShowNativeMenu(menu, NSMakeRect(point.x, point.y, 1, 1), [event window]))
+  if (!_available || !GTK4RunNativeMenu(menu, NSMakeRect(point.x, point.y, 1, 1), [event window]))
     [super rightMouseDisplay:menu forEvent:event];
 }
 - (BOOL)displayNativePopUpMenu:(NSMenu *)menu atScreenRect:(NSRect)rect forWindow:(NSWindow *)window
 {
-  return _available && GTK4ShowNativeMenu(menu, rect, window);
+  return _available && GTK4RunNativeMenu(menu, rect, window);
 }
 @end
 

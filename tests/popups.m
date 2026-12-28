@@ -39,6 +39,37 @@
 - (void)command:(id)sender {}
 @end
 
+// The target of a menu that -popUpMenuPositioningItem:atLocation:inView:
+// shows, as TextMate's choice of bundle items: it reads what was chosen
+// once the call returns.
+@interface Chooser : NSObject
+{
+@public
+  NSString *chosen;
+}
+@end
+@implementation Chooser
+- (void)choose:(NSMenuItem *)sender { chosen=[[sender title] copy]; }
+@end
+
+static GtkWidget *openMenu(GtkWidget *widget)
+{
+  if (GTK_IS_POPOVER_MENU(widget) && gtk_widget_get_mapped(widget)) return widget;
+  for (GtkWidget *child=gtk_widget_get_first_child(widget);child;child=gtk_widget_get_next_sibling(child)) {
+    GtkWidget *found=openMenu(child);
+    if (found) return found;
+  }
+  return NULL;
+}
+static gboolean chooseSecondItem(gpointer data)
+{
+  GtkWidget *menu=openMenu(data);
+  if (!menu) return G_SOURCE_CONTINUE;
+  gtk_widget_activate_action(menu, "native.item1", NULL);
+  gtk_popover_popdown(GTK_POPOVER(menu));
+  return G_SOURCE_REMOVE;
+}
+
 static void pump(double seconds)
 {
   NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
@@ -209,6 +240,17 @@ int main(int argc, char **argv)
   CHECK([peers widgetForView:actions]==button, @"a filled menu with submenus keeps the button");
   gtk_popover_popdown(GTK_POPOVER(popover));
   pump(.3);
+
+  // A menu popped up at a location returns once an item was chosen, and
+  // its action has been sent by then.
+  Chooser *chooser=[[Chooser new] autorelease];
+  NSMenu *choices=[[[NSMenu alloc] initWithTitle:@""] autorelease];
+  for (NSString *title in @[@"Add Line Numbers", @"Strip HTML Tags"])
+    [[choices addItemWithTitle:title action:@selector(choose:) keyEquivalent:@""] setTarget:chooser];
+  g_timeout_add(300, chooseSecondItem, GTK4AdwaitaHostForWindow(window));
+  BOOL picked=[choices popUpMenuPositioningItem:nil atLocation:NSMakePoint(20,20) inView:content];
+  CHECK(picked && [chooser->chosen isEqual:@"Strip HTML Tags"],
+    @"popping up a menu returns once its chosen item has sent its action");
 
   printf("pop-up tests passed\n");
   [pool release];

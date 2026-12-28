@@ -12,6 +12,7 @@
   NSMutableArray *submenuItems;
   NSDictionary *selection;
   BOOL finishing;
+  BOOL finished;
   guint submenuCount;
 }
 - (GMenu *)modelForMenu:(NSMenu *)menu;
@@ -32,11 +33,13 @@ static gboolean finishMenu(gpointer data)
     [[menu delegate] menuDidClose:menu];
   NSMenu *selectedMenu = [session->selection objectForKey:@"menu"];
   NSMenuItem *item = [session->selection objectForKey:@"item"];
-  if (item) {
-    NSInteger index = [selectedMenu indexOfItem:item];
-    if (index >= 0 && index < [selectedMenu numberOfItems])
-      [selectedMenu performActionForItemAtIndex:index];
-  }
+  @try {
+    if (item) {
+      NSInteger index = [selectedMenu indexOfItem:item];
+      if (index >= 0 && index < [selectedMenu numberOfItems])
+        [selectedMenu performActionForItemAtIndex:index];
+    }
+  } @finally { session->finished = YES; }
   return G_SOURCE_REMOVE;
 }
 GTK4_GUARDED_SOURCE(finishMenu)
@@ -347,10 +350,15 @@ static BOOL menuHasItemView(NSMenu *menu)
   return NO;
 }
 
+static GTK4MenuSession *showMenuAtWidget(NSMenu *menu, GtkWidget *anchor, const GdkRectangle *rect);
 BOOL GTK4AdwaitaShowMenuAtWidget(NSMenu *menu, GtkWidget *anchor, const GdkRectangle *rect)
 {
-  if (!menu || !anchor || !gtk_widget_get_mapped(anchor)) return NO;
-  if (menuHasItemView(menu)) return NO;
+  return showMenuAtWidget(menu, anchor, rect) != nil;
+}
+static GTK4MenuSession *showMenuAtWidget(NSMenu *menu, GtkWidget *anchor, const GdkRectangle *rect)
+{
+  if (!menu || !anchor || !gtk_widget_get_mapped(anchor)) return nil;
+  if (menuHasItemView(menu)) return nil;
   if ([[menu delegate] respondsToSelector:@selector(menuWillOpen:)])
     [[menu delegate] menuWillOpen:menu];
   GTK4MenuSession *session = [GTK4MenuSession new];
@@ -371,16 +379,16 @@ BOOL GTK4AdwaitaShowMenuAtWidget(NSMenu *menu, GtkWidget *anchor, const GdkRecta
   gtk_popover_popup(GTK_POPOVER(session->popover));
   if (!gtk_widget_get_mapped(session->popover))
     nativeMenuClosed(session->popover, session);
-  return YES;
+  return session;
 }
 
-static BOOL GTK4ShowMenuInWindow(NSMenu *menu, NSRect rect, NSWindow *owner)
+static GTK4MenuSession *GTK4ShowMenuInWindow(NSMenu *menu, NSRect rect, NSWindow *owner)
 {
   GtkWindow *host = GTK4AdwaitaHostForWindow(owner);
-  if (!host) return NO;
+  if (!host) return nil;
   GtkWidget *anchor = GTK4AdwaitaWindowContent(host);
   graphene_rect_t body;
-  if (!gtk_widget_compute_bounds(anchor, GTK_WIDGET(host), &body)) return NO;
+  if (!gtk_widget_compute_bounds(anchor, GTK_WIDGET(host), &body)) return nil;
   // Window-base coordinates include AppKit's view scaling. Convert those
   // backing units to GTK logical units and reverse the vertical axis.
   CGFloat factor = 1.0 / GTK4AdwaitaDisplayScale();
@@ -390,13 +398,36 @@ static BOOL GTK4ShowMenuInWindow(NSMenu *menu, NSRect rect, NSWindow *owner)
     MAX(1, lround(NSWidth(rect) * factor)),
     MAX(1, lround(NSHeight(rect) * factor))
   };
-  return GTK4AdwaitaShowMenuAtWidget(menu, anchor, &pointing);
+  return showMenuAtWidget(menu, anchor, &pointing);
 }
 
 BOOL GTK4ShowNativeMenu(NSMenu *menu, NSRect rect, NSWindow *owner)
 {
   if (!owner) return NO;
-  return GTK4ShowMenuInWindow(menu, [owner convertRectFromScreen:rect], owner);
+  return GTK4ShowMenuInWindow(menu, [owner convertRectFromScreen:rect], owner) != nil;
+}
+
+/* As AppKit's -popUpMenuPositioningItem:atLocation:inView: and context
+   menus do, return once the menu has closed and the chosen item has sent
+   its action: callers read what was chosen then, and an item's target may
+   be gone once they return. Inside GLib's own dispatch, as in a GTK signal
+   handler, the menu is only shown. */
+BOOL GTK4RunNativeMenu(NSMenu *menu, NSRect rect, NSWindow *owner)
+{
+  if (!owner) return NO;
+  GTK4MenuSession *session = GTK4ShowMenuInWindow(menu, [owner convertRectFromScreen:rect], owner);
+  if (!session) return NO;
+  if (g_main_depth() > 0) return YES;
+  [session retain];
+  while (!session->finished) {
+    for (int i = 0; i < 64 && g_main_context_pending(NULL); i++)
+      g_main_context_iteration(NULL, FALSE);
+    if (session->finished) break;
+    [[NSRunLoop currentRunLoop] runMode:NSEventTrackingRunLoopMode
+                            beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  [session release];
+  return YES;
 }
 
 BOOL GTK4TrackNativeMenu(NSMenuView *view, NSEvent *event)
@@ -410,8 +441,8 @@ BOOL GTK4TrackNativeMenu(NSMenuView *view, NSEvent *event)
     NSMenuItem *item = [menu itemAtIndex:index];
     if (![item isEnabled] || ![item hasSubmenu]) return NO;
     NSRect rect = [view convertRect:[view rectOfItemAtIndex:index] toView:nil];
-    return GTK4ShowMenuInWindow([item submenu], rect, [view window]);
+    return GTK4ShowMenuInWindow([item submenu], rect, [view window]) != nil;
   }
   NSPoint point = [event locationInWindow];
-  return GTK4ShowMenuInWindow(menu, NSMakeRect(point.x, point.y, 1, 1), [event window]);
+  return GTK4ShowMenuInWindow(menu, NSMakeRect(point.x, point.y, 1, 1), [event window]) != nil;
 }
