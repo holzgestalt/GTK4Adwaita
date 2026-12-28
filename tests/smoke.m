@@ -92,6 +92,35 @@ static void checkMenuLayout(NSWindow *window, GTK4AdwaitaWindowDecorationView *d
             @"AppKit content starts below the menu without a gap or overlap");
 }
 
+// A menu filled when it opens, as TextMate's Bundles menu: each time it is
+// asked, it makes new submenus that are filled when they open.
+@interface SubmenuFiller : NSObject
+{
+@public
+  int asked;
+}
+@end
+@implementation SubmenuFiller
+- (void)menuNeedsUpdate:(NSMenu *)menu
+{
+  asked++;
+  if ([[menu title] isEqual:@"Bundles"]) {
+    [menu removeAllItems];
+    NSMenu *bundle = [[[NSMenu alloc] initWithTitle:@"C"] autorelease];
+    [bundle setDelegate:self];
+    [[menu addItemWithTitle:@"C" action:NULL keyEquivalent:@""] setSubmenu:bundle];
+  } else {
+    [menu removeAllItems];
+    [menu addItemWithTitle:@"Run" action:@selector(run:) keyEquivalent:@""];
+  }
+}
+- (void)run:(id)sender {}
+@end
+
+@interface NSObject (SmokeMenuBar)
+- (void)refreshEnabledStates;
+@end
+
 static void checkNativeMenuBar(NSWindow *window, GTK4AdwaitaWindowDecorationView *decoration,
                                SmokeTarget *target)
 {
@@ -140,6 +169,28 @@ static void checkNativeMenuBar(NSWindow *window, GTK4AdwaitaWindowDecorationView
   NSCAssert(gtk_widget_activate_action(bar, "native.item1", NULL), @"GTK dispatched Quit");
   for (int i = 0; i < 100 && !target.selected; i++) pumpEvents();
   NSCAssert(target.selected, @"Quit reached the AppKit target");
+  [menubar removeItemAtIndex:1];
+  [[GSTheme theme] updateAllWindowsWithMenu:menubar];
+  for (int i = 0; i < 20; i++) pumpEvents();
+
+  // Building the bar fills such a menu once. Neither the event loop nor a
+  // press on the bar, which refreshes enabled states, fills it again and
+  // rebuilds the bar under the menu that opens.
+  SubmenuFiller *filler = [[SubmenuFiller new] autorelease];
+  NSMenu *bundles = [[[NSMenu alloc] initWithTitle:@"Bundles"] autorelease];
+  [bundles setDelegate:filler];
+  [[menubar addItemWithTitle:@"Bundles" action:NULL keyEquivalent:@""] setSubmenu:bundles];
+  [[GSTheme theme] updateAllWindowsWithMenu:menubar];
+  for (int i = 0; i < 20; i++) pumpEvents();
+  model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar));
+  int asked = filler->asked;
+  NSCAssert(asked > 0 && [bundles numberOfItems] == 1 && [[[bundles itemAtIndex:0] submenu] numberOfItems] == 1,
+            @"building the bar fills the menus delegates fill");
+  for (int i = 0; i < 20; i++) pumpEvents();
+  [decoration->_mainMenuBar refreshEnabledStates];
+  for (int i = 0; i < 20; i++) pumpEvents();
+  NSCAssert(gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar)) == model && filler->asked == asked,
+            @"a press keeps the bar's menus (asked %d, then %d)", asked, filler->asked);
   [menubar removeItemAtIndex:1];
   [[GSTheme theme] updateAllWindowsWithMenu:menubar];
   for (int i = 0; i < 20; i++) pumpEvents();

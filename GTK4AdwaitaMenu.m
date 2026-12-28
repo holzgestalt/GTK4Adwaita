@@ -226,6 +226,10 @@ GTK4_GUARDED_SOURCE(performMenuItem)
 - (void)refreshEnabledStates;
 @end
 
+@interface NSMenu (GTK4AdwaitaMenuPrivate)
+- (void)_autoenableItem:(id<NSMenuItem>)item;
+@end
+
 static void mainMenuBarPressed(GtkGestureClick *gesture, int presses, double x, double y, gpointer data)
 {
   [(GTK4MainMenuBar *)data refreshEnabledStates];
@@ -254,9 +258,7 @@ static void mainMenuBarPressed(GtkGestureClick *gesture, int presses, double x, 
 }
 - (void)setMenu:(NSMenu *)menu
 {
-  NSArray *current = menuSignature(menu);
-  if ([current isEqual:signature]) return;
-  [signature release]; signature = [current retain];
+  if ([menuSignature(menu) isEqual:signature]) return;
   [items removeAllObjects];
   [submenuItems removeAllObjects];
   submenuCount = 0;
@@ -291,13 +293,26 @@ static void mainMenuBarPressed(GtkGestureClick *gesture, int presses, double x, 
   g_object_unref(plainItems);
   gtk_popover_menu_bar_set_menu_model(GTK_POPOVER_MENU_BAR(bar), G_MENU_MODEL(model));
   g_object_unref(model);
+  // Building the model filled the menus delegates fill: keep what it shows.
+  [signature release]; signature = [menuSignature(menu) retain];
 }
 - (void)refreshEnabledStates
 {
   NSMutableSet *menus = [NSMutableSet set];
   for (NSDictionary *entry in items) [menus addObject:[entry objectForKey:@"menu"]];
   for (NSMenuItem *item in submenuItems) if ([item menu]) [menus addObject:[item menu]];
-  for (NSMenu *menu in menus) [menu update];
+  // Validate the items only. Updating the menus would ask their delegates to
+  // fill them again: a delegate that makes new submenus changes the menu,
+  // and the bar would be rebuilt under the menu that is opening. With the
+  // change messages off, as -update has them, enabling an item doesn't
+  // update its menu.
+  for (NSMenu *menu in menus) {
+    if (![menu autoenablesItems]) continue;
+    BOOL messages = [menu menuChangedMessagesEnabled];
+    [menu setMenuChangedMessagesEnabled:NO];
+    for (NSMenuItem *item in [menu itemArray]) [menu _autoenableItem:item];
+    [menu setMenuChangedMessagesEnabled:messages];
+  }
   for (NSUInteger index = 0; index < [items count]; index++) {
     GAction *action = g_action_map_lookup_action(G_ACTION_MAP(actions),
       [[NSString stringWithFormat:@"item%lu", (unsigned long)index] UTF8String]);
