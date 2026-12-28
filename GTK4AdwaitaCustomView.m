@@ -643,6 +643,9 @@ static NSUInteger modifierOfKey(guint keyval)
   if (windowContent || dispatching) { [NSApp postEvent:event atStart:NO]; return; }
   [self retain]; dispatching=YES;
   id<GSNativeEventSource> previous=GSSetNativeEventSource(self);
+  // As -sendEvent: does: views read [NSApp currentEvent] while they handle
+  // it, as TextMate does to scroll while a selection is dragged.
+  GSSetCurrentEvent(event);
   @try { [source performSelector:NSSelectorFromString(request[1]) withObject:event]; }
   @finally { GSSetNativeEventSource(previous); dispatching=NO; [self release]; }
 }

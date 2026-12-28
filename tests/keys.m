@@ -15,7 +15,7 @@
 @public
   NSMutableArray *commands;
   NSMutableString *typed;
-  NSUInteger keyDowns, flagChanges, lastFlags;
+  NSUInteger keyDowns, flagChanges, lastFlags, currentMismatches;
 }
 @end
 @implementation KeyView
@@ -27,7 +27,12 @@
 - (void)dealloc { [commands release]; [typed release]; [super dealloc]; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)drawRect:(NSRect)rect { [[NSColor whiteColor] set]; NSRectFill(rect); }
-- (void)keyDown:(NSEvent *)event { keyDowns++; [[self inputContext] handleEvent:event]; }
+- (void)keyDown:(NSEvent *)event
+{
+  keyDowns++;
+  if ([NSApp currentEvent]!=event) currentMismatches++;
+  [[self inputContext] handleEvent:event];
+}
 - (void)flagsChanged:(NSEvent *)event { flagChanges++; lastFlags=[event modifierFlags]; }
 - (void)doCommandBySelector:(SEL)selector { [commands addObject:NSStringFromSelector(selector)]; }
 - (void)insertText:(id)string replacementRange:(NSRange)range { [typed appendString:[string description]]; }
@@ -127,6 +132,8 @@ int main(int argc, char **argv)
   pump(.2);
   CHECK(text->flagChanges==2 && !(text->lastFlags & NSShiftKeyMask), @"releasing it clears it");
   CHECK(text->keyDowns==before && text->commands.count==0, @"Shift alone types no key");
+
+  CHECK(text->keyDowns>0 && text->currentMismatches==0, @"a view handles the event that is NSApp's current event");
 
   printf("key tests passed\n");
   [pool release];
