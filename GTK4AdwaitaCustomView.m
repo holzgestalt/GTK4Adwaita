@@ -566,11 +566,26 @@ static void drawWindowSubtree(NSView *view,NSRect rect,BOOL root)
 - (void)key:(guint)keyval code:(guint)code state:(GdkModifierType)state up:(BOOL)up
 {
   gunichar ch=gdk_keyval_to_unicode(keyval);
+  // The characters AppKit's keys type, as macOS and GNUstep's backends send
+  // them: Backspace is NSDeleteCharacter, the forward Delete key a function key.
   switch(keyval) {
-    case GDK_KEY_Left: ch=NSLeftArrowFunctionKey; break; case GDK_KEY_Right: ch=NSRightArrowFunctionKey; break;
-    case GDK_KEY_Up: ch=NSUpArrowFunctionKey; break; case GDK_KEY_Down: ch=NSDownArrowFunctionKey; break;
-    case GDK_KEY_Return: ch='\r'; break; case GDK_KEY_BackSpace: ch=NSBackspaceCharacter; break;
+    case GDK_KEY_Left: case GDK_KEY_KP_Left: ch=NSLeftArrowFunctionKey; break;
+    case GDK_KEY_Right: case GDK_KEY_KP_Right: ch=NSRightArrowFunctionKey; break;
+    case GDK_KEY_Up: case GDK_KEY_KP_Up: ch=NSUpArrowFunctionKey; break;
+    case GDK_KEY_Down: case GDK_KEY_KP_Down: ch=NSDownArrowFunctionKey; break;
+    case GDK_KEY_Return: ch='\r'; break; case GDK_KEY_KP_Enter: ch=NSEnterCharacter; break;
+    case GDK_KEY_BackSpace: ch=NSDeleteCharacter; break;
+    case GDK_KEY_Delete: case GDK_KEY_KP_Delete: ch=NSDeleteFunctionKey; break;
+    case GDK_KEY_Home: case GDK_KEY_KP_Home: ch=NSHomeFunctionKey; break;
+    case GDK_KEY_End: case GDK_KEY_KP_End: ch=NSEndFunctionKey; break;
+    case GDK_KEY_Page_Up: case GDK_KEY_KP_Page_Up: ch=NSPageUpFunctionKey; break;
+    case GDK_KEY_Page_Down: case GDK_KEY_KP_Page_Down: ch=NSPageDownFunctionKey; break;
+    case GDK_KEY_Insert: case GDK_KEY_KP_Insert: ch=NSInsertFunctionKey; break;
+    case GDK_KEY_Help: ch=NSHelpFunctionKey; break;
     case GDK_KEY_Escape: ch=0x1b; break;
+    default:
+      if(keyval>=GDK_KEY_F1 && keyval<=GDK_KEY_F35) ch=NSF1FunctionKey+(keyval-GDK_KEY_F1);
+      break;
   }
   char utf8[8]={0}; g_unichar_to_utf8(ch,utf8);
   NSString *text=ch?[NSString stringWithUTF8String:utf8]:@"";

@@ -1,0 +1,119 @@
+#import <AppKit/AppKit.h>
+#import "GTK4AdwaitaWindow.h"
+#import "GTK4AdwaitaControls.h"
+#import "GTK4AdwaitaCustomView.h"
+
+/* Keys typed in a view the application draws, as TextMate's text view: it
+   hands key events to its input context, which sends back the commands the
+   keys stand for. Backspace and Delete arrive as AppKit sends them, so they
+   delete. */
+
+#define CHECK(value, message) NSCAssert((value), (message))
+
+@interface KeyView : NSView <NSTextInputClient>
+{
+@public
+  NSMutableArray *commands;
+  NSMutableString *typed;
+}
+@end
+@implementation KeyView
+- (id)initWithFrame:(NSRect)frame
+{
+  if ((self=[super initWithFrame:frame])) { commands=[NSMutableArray new]; typed=[NSMutableString new]; }
+  return self;
+}
+- (void)dealloc { [commands release]; [typed release]; [super dealloc]; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)drawRect:(NSRect)rect { [[NSColor whiteColor] set]; NSRectFill(rect); }
+- (void)keyDown:(NSEvent *)event { [[self inputContext] handleEvent:event]; }
+- (void)doCommandBySelector:(SEL)selector { [commands addObject:NSStringFromSelector(selector)]; }
+- (void)insertText:(id)string replacementRange:(NSRange)range { [typed appendString:[string description]]; }
+- (void)insertText:(id)string { [self insertText:string replacementRange:NSMakeRange(NSNotFound,0)]; }
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selected replacementRange:(NSRange)range {}
+- (void)unmarkText {}
+- (NSRange)selectedRange { return NSMakeRange(0,0); }
+- (NSRange)markedRange { return NSMakeRange(NSNotFound,0); }
+- (BOOL)hasMarkedText { return NO; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual { return nil; }
+- (NSArray *)validAttributesForMarkedText { return @[]; }
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual { return NSZeroRect; }
+- (NSUInteger)characterIndexForPoint:(NSPoint)point { return 0; }
+@end
+
+static void pump(double seconds)
+{
+  NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
+  while ([end timeIntervalSinceNow] > 0) {
+    for (int i=0;i<64 && g_main_context_pending(NULL);i++) g_main_context_iteration(NULL,FALSE);
+    NSEvent *event = [NSApp nextEventMatchingMask:NSAnyEventMask
+      untilDate:[NSDate dateWithTimeIntervalSinceNow:.005] inMode:NSDefaultRunLoopMode dequeue:YES];
+    if (event) [NSApp sendEvent:event];
+    [NSApp updateWindows];
+  }
+}
+
+static GtkEventController *keyController(GtkWidget *widget)
+{
+  GListModel *controllers=gtk_widget_observe_controllers(widget);
+  GtkEventController *found=NULL;
+  for (guint i=0;i<g_list_model_get_n_items(controllers) && !found;i++) {
+    GtkEventController *controller=g_list_model_get_item(controllers,i);
+    if (GTK_IS_EVENT_CONTROLLER_KEY(controller)) found=controller;
+    g_object_unref(controller);
+  }
+  g_object_unref(controllers);
+  return found;
+}
+
+static void press(GtkWidget *widget, guint keyval)
+{
+  GtkEventController *keys=keyController(widget);
+  gboolean handled=FALSE;
+  g_signal_emit_by_name(keys,"key-pressed",keyval,(guint)0,(GdkModifierType)0,&handled);
+  g_signal_emit_by_name(keys,"key-released",keyval,(guint)0,(GdkModifierType)0);
+  pump(.2);
+}
+
+int main(int argc, char **argv)
+{
+  NSAutoreleasePool *pool=[NSAutoreleasePool new];
+  setvbuf(stdout,NULL,_IOLBF,0);
+  [NSApplication sharedApplication];
+  NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,400,200)
+    styleMask:NSTitledWindowMask|NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+  NSView *content=[window contentView];
+  KeyView *text=[[[KeyView alloc] initWithFrame:NSMakeRect(10,50,380,140)] autorelease];
+  [content addSubview:text];
+  [content addSubview:[NSButton buttonWithTitle:@"OK" target:nil action:NULL]];
+  [window makeKeyAndOrderFront:nil]; pump(1);
+  [window makeFirstResponder:text];
+
+  GTK4AdwaitaWindowDecorationView *host=(id)[content superview];
+  GtkWidget *widget=[host->_nativeControls widgetForView:text];
+  CHECK(widget && GTK4AdwaitaIsCustomView(widget) && keyController(widget), @"the text view is drawn by AppKit and takes keys");
+  gtk_widget_grab_focus(widget);
+  pump(.3);
+
+  press(widget, GDK_KEY_BackSpace);
+  printf("Backspace: %s\n", [[text->commands description] UTF8String]);
+  CHECK([text->commands isEqual:@[@"deleteBackward:"]], @"Backspace deletes backward");
+  [text->commands removeAllObjects];
+
+  press(widget, GDK_KEY_Delete);
+  printf("Delete: %s\n", [[text->commands description] UTF8String]);
+  CHECK([text->commands isEqual:@[@"deleteForward:"]], @"Delete deletes forward");
+  [text->commands removeAllObjects];
+
+  // Keys GDK has no character for type AppKit's function keys.
+  press(widget, GDK_KEY_Home);
+  press(widget, GDK_KEY_Page_Down);
+  printf("Home, Page Down: %s\n", [[text->commands description] UTF8String]);
+  NSArray *expected=@[@"moveToBeginningOfParagraph:", @"scrollPageDown:"];
+  CHECK([text->commands isEqual:expected],
+    @"Home and Page Down send their commands");
+
+  printf("key tests passed\n");
+  [pool release];
+  return 0;
+}
