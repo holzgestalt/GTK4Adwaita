@@ -15,6 +15,7 @@
 @public
   NSMutableArray *commands;
   NSMutableString *typed;
+  NSUInteger keyDowns, flagChanges, lastFlags;
 }
 @end
 @implementation KeyView
@@ -26,7 +27,8 @@
 - (void)dealloc { [commands release]; [typed release]; [super dealloc]; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)drawRect:(NSRect)rect { [[NSColor whiteColor] set]; NSRectFill(rect); }
-- (void)keyDown:(NSEvent *)event { [[self inputContext] handleEvent:event]; }
+- (void)keyDown:(NSEvent *)event { keyDowns++; [[self inputContext] handleEvent:event]; }
+- (void)flagsChanged:(NSEvent *)event { flagChanges++; lastFlags=[event modifierFlags]; }
 - (void)doCommandBySelector:(SEL)selector { [commands addObject:NSStringFromSelector(selector)]; }
 - (void)insertText:(id)string replacementRange:(NSRange)range { [typed appendString:[string description]]; }
 - (void)insertText:(id)string { [self insertText:string replacementRange:NSMakeRange(NSNotFound,0)]; }
@@ -112,6 +114,19 @@ int main(int argc, char **argv)
   NSArray *expected=@[@"moveToBeginningOfParagraph:", @"scrollPageDown:"];
   CHECK([text->commands isEqual:expected],
     @"Home and Page Down send their commands");
+
+  // Shift alone changes the modifier flags, as in AppKit: it is no key.
+  NSUInteger before=text->keyDowns;
+  [text->commands removeAllObjects];
+  GtkEventController *keys=keyController(widget);
+  gboolean handled=FALSE;
+  g_signal_emit_by_name(keys,"key-pressed",(guint)GDK_KEY_Shift_L,(guint)50,(GdkModifierType)0,&handled);
+  pump(.2);
+  CHECK(text->flagChanges==1 && (text->lastFlags & NSShiftKeyMask), @"pressing Shift sets the Shift flag");
+  g_signal_emit_by_name(keys,"key-released",(guint)GDK_KEY_Shift_L,(guint)50,(GdkModifierType)GDK_SHIFT_MASK);
+  pump(.2);
+  CHECK(text->flagChanges==2 && !(text->lastFlags & NSShiftKeyMask), @"releasing it clears it");
+  CHECK(text->keyDowns==before && text->commands.count==0, @"Shift alone types no key");
 
   printf("key tests passed\n");
   [pool release];

@@ -563,8 +563,40 @@ static void drawWindowSubtree(NSView *view,NSRect rect,BOOL root)
       modes:@[NSDefaultRunLoopMode,NSRunLoopCommonModes,NSModalPanelRunLoopMode,NSEventTrackingRunLoopMode]];
   } @finally { [self release]; }
 }
+// The modifier a key is, if it is one. 0 for other keys.
+static NSUInteger modifierOfKey(guint keyval)
+{
+  switch(keyval) {
+    case GDK_KEY_Shift_L: case GDK_KEY_Shift_R: return NSShiftKeyMask;
+    case GDK_KEY_Control_L: case GDK_KEY_Control_R: return NSControlKeyMask;
+    case GDK_KEY_Alt_L: case GDK_KEY_Alt_R: case GDK_KEY_ISO_Level3_Shift: return NSAlternateKeyMask;
+    case GDK_KEY_Meta_L: case GDK_KEY_Meta_R: case GDK_KEY_Super_L: case GDK_KEY_Super_R:
+    case GDK_KEY_Hyper_L: case GDK_KEY_Hyper_R: return NSCommandKeyMask;
+    case GDK_KEY_Caps_Lock: return NSAlphaShiftKeyMask;
+    default: return 0;
+  }
+}
 - (void)key:(guint)keyval code:(guint)code state:(GdkModifierType)state up:(BOOL)up
 {
+  /* As in AppKit, pressing or releasing a modifier key alone changes the
+     modifier flags; it types no key. GDK's state is the one before the
+     event. */
+  NSUInteger modifier=modifierOfKey(keyval);
+  if(modifier) {
+    NSUInteger flags=modifiers(state);
+    if(modifier==NSAlphaShiftKeyMask) flags^=modifier;
+    else flags=up?(flags&~modifier):(flags|modifier);
+    NSEvent *event=[NSEvent keyEventWithType:NSFlagsChanged location:NSZeroPoint modifierFlags:flags
+      timestamp:g_get_monotonic_time()/1e6 windowNumber:source.window.windowNumber context:nil
+      characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code];
+    if(windowContent || island) { [NSApp postEvent:event atStart:NO]; return; }
+    NSArray *request=@[event,NSStringFromSelector(@selector(flagsChanged:))];
+    [pendingEvents addObject:request];
+    [[NSRunLoop mainRunLoop] performSelector:@selector(deliver:) target:self
+      argument:request order:0
+      modes:@[NSDefaultRunLoopMode,NSRunLoopCommonModes,NSModalPanelRunLoopMode,NSEventTrackingRunLoopMode]];
+    return;
+  }
   gunichar ch=gdk_keyval_to_unicode(keyval);
   // The characters AppKit's keys type, as macOS and GNUstep's backends send
   // them: Backspace is NSDeleteCharacter, the forward Delete key a function key.
@@ -587,8 +619,11 @@ static void drawWindowSubtree(NSView *view,NSRect rect,BOOL root)
       if(keyval>=GDK_KEY_F1 && keyval<=GDK_KEY_F35) ch=NSF1FunctionKey+(keyval-GDK_KEY_F1);
       break;
   }
+  // A key that types no character, such as a media key, is no AppKit key:
+  // a key down without characters reads as one bound to no key at all.
+  if(!ch) return;
   char utf8[8]={0}; g_unichar_to_utf8(ch,utf8);
-  NSString *text=ch?[NSString stringWithUTF8String:utf8]:@"";
+  NSString *text=[NSString stringWithUTF8String:utf8];
   NSEvent *event=[NSEvent keyEventWithType:up?NSKeyUp:NSKeyDown location:NSZeroPoint modifierFlags:modifiers(state)
     timestamp:g_get_monotonic_time()/1e6 windowNumber:source.window.windowNumber context:nil
     characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
