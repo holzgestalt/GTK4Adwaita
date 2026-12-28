@@ -97,6 +97,14 @@ int main(int argc, char **argv)
   [content addSubview:actions];
   [center addObserver:filler selector:@selector(fillActions:) name:NSPopUpButtonWillPopUpNotification object:actions];
 
+  // A long pop-up, as a list of symbols, with one item off.
+  NSPopUpButton *symbols=[[[NSPopUpButton alloc] initWithFrame:NSMakeRect(350,80,140,24) pullsDown:NO] autorelease];
+  for (int i=0;i<60;i++) [symbols addItemWithTitle:[NSString stringWithFormat:@"Item %d", i]];
+  [[symbols menu] setAutoenablesItems:NO];
+  [[symbols itemAtIndex:40] setEnabled:NO];
+  [symbols selectItemAtIndex:50];
+  [content addSubview:symbols];
+
   CHECK([GTK4AdwaitaView supportsView:actions], @"an action pop-up is native");
   [window makeKeyAndOrderFront:nil]; pump(1);
   GTK4AdwaitaWindowDecorationView *host=(id)[content superview];
@@ -134,6 +142,43 @@ int main(int argc, char **argv)
   pump(.3);
   CHECK([[grammar titleOfSelectedItem] isEqual:@"Python"] && [[grammar selectedItem] state]==NSOnState
     && [[grammar itemAtIndex:1] state]==NSOffState, @"choosing an item of the filled menu selects it");
+
+  // A long list can be searched by typing, a short one has no search field.
+  // Opening it shows the selected item.
+  GtkWidget *longList=[peers widgetForView:symbols];
+  CHECK(GTK_IS_DROP_DOWN(longList) && gtk_drop_down_get_enable_search(GTK_DROP_DOWN(longList)),
+    @"a long pop-up can be searched");
+  CHECK(!gtk_drop_down_get_enable_search(GTK_DROP_DOWN(dropDown)), @"a short one can't");
+  g_signal_emit_by_name(longList, "activate");
+  pump(.5);
+  GtkWidget *longPopover=findType(longList, GTK_TYPE_POPOVER);
+  CHECK(longPopover && gtk_widget_get_mapped(longPopover), @"the long pop-up opens");
+  GtkWidget *scroller=findType(longPopover, GTK_TYPE_SCROLLED_WINDOW);
+  GtkAdjustment *vertical=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller));
+  double top=gtk_adjustment_get_value(vertical), visible=gtk_adjustment_get_page_size(vertical);
+  double rowHeight=gtk_adjustment_get_upper(vertical)/60;
+  printf("list scrolled to %.0f of %.0f, %.0f visible\n", top, gtk_adjustment_get_upper(vertical), visible);
+  CHECK(top<=50*rowHeight && 51*rowHeight<=top+visible+1, @"the selected item is in view");
+  // Typing narrows the list; its rows show their own items, and choosing
+  // one selects it in the pop-up.
+  GtkWidget *search=findType(longPopover, GTK_TYPE_SEARCH_ENTRY);
+  CHECK(search && gtk_widget_get_mapped(search), @"the long pop-up shows a search field");
+  gtk_editable_set_text(GTK_EDITABLE(search), "Item 4");
+  pump(.5);
+  GtkWidget *listView=findType(longPopover, GTK_TYPE_LIST_VIEW);
+  CHECK(g_list_model_get_n_items(G_LIST_MODEL(gtk_list_view_get_model(GTK_LIST_VIEW(listView))))==11,
+    @"typing narrows the list to the items it starts");
+  GtkWidget *offRow=NULL;
+  for (GtkWidget *row=gtk_widget_get_first_child(listView);row;row=gtk_widget_get_next_sibling(row)) {
+    GtkWidget *label=findType(row, GTK_TYPE_LABEL);
+    if (label && !strcmp(gtk_label_get_label(GTK_LABEL(label)), "Item 40")) offRow=label;
+  }
+  CHECK(offRow && !gtk_widget_get_sensitive(offRow), @"a narrowed row shows its own item's state");
+  // A click selects the row, then activates it.
+  gtk_selection_model_select_item(gtk_list_view_get_model(GTK_LIST_VIEW(listView)), 2, TRUE);
+  g_signal_emit_by_name(listView, "activate", 2);
+  pump(.5);
+  CHECK([symbols indexOfSelectedItem]==41, @"choosing a found item selects it");
 
   // So does opening the pull-down.
   GtkWidget *menuButton=[peers widgetForView:tabSize];

@@ -378,6 +378,63 @@ static guint popupListPosition(NSPopUpButton *popup,NSInteger index)
   return position!=NSNotFound?(guint)position:GTK_INVALID_LIST_POSITION;
 }
 
+static GtkWidget *findWidgetOfType(GtkWidget *widget,GType type)
+{
+  if (G_TYPE_CHECK_INSTANCE_TYPE(widget,type)) return widget;
+  for (GtkWidget *child=gtk_widget_get_first_child(widget);child;child=gtk_widget_get_next_sibling(child)) {
+    GtkWidget *found=findWidgetOfType(child,type);
+    if (found) return found;
+  }
+  return NULL;
+}
+
+// The strings a drop-down lists. Each knows the index of its item, as a
+// search narrows the list and the rows' positions no longer tell it.
+static GtkStringList *popupStrings(NSPopUpButton *popup)
+{
+  GtkStringList *strings=gtk_string_list_new(NULL);
+  NSInteger count=popup.numberOfItems;
+  for(NSInteger i=0;i<count;i++) {
+    id<NSMenuItem> item=[popup itemAtIndex:i];
+    if(popupItemHidden(item)) continue;
+    gtk_string_list_append(strings,(item.title?:@"").UTF8String);
+    GObject *string=g_list_model_get_item(G_LIST_MODEL(strings),g_list_model_get_n_items(G_LIST_MODEL(strings))-1);
+    g_object_set_data(string,"appkit-popup-index",GINT_TO_POINTER(i+1));
+    g_object_unref(string);
+  }
+  return strings;
+}
+
+/* AppKit selects an item of an open menu as its title is typed. A drop-down
+   long enough to look through has GTK's search field for that, which
+   narrows the list to the items starting with what is typed. */
+enum { GTK4AdwaitaSearchablePopUpItems = 12 };
+static void dropDownSearch(GtkWidget *dropDown)
+{
+  GListModel *model=gtk_drop_down_get_model(GTK_DROP_DOWN(dropDown));
+  gboolean search=model && g_list_model_get_n_items(model)>=GTK4AdwaitaSearchablePopUpItems;
+  if(gtk_drop_down_get_enable_search(GTK_DROP_DOWN(dropDown))!=search)
+    gtk_drop_down_set_enable_search(GTK_DROP_DOWN(dropDown),search);
+}
+
+// As AppKit opens a pop-up's menu at its selected item, an opening
+// drop-down scrolls to it, once GTK has laid out its list. Without a search
+// field, the item takes the keyboard focus, as it does in AppKit's menu.
+static gboolean dropDownScrollToSelected(gpointer dropDown)
+{
+  GtkWidget *popover=findWidgetOfType(dropDown,GTK_TYPE_POPOVER);
+  GtkWidget *list=popover?findWidgetOfType(popover,GTK_TYPE_LIST_VIEW):NULL;
+  guint selected=gtk_drop_down_get_selected(GTK_DROP_DOWN(dropDown));
+  if(list && gtk_widget_get_mapped(popover) && selected!=GTK_INVALID_LIST_POSITION)
+    gtk_list_view_scroll_to(GTK_LIST_VIEW(list),selected,
+      gtk_drop_down_get_enable_search(GTK_DROP_DOWN(dropDown))?GTK_LIST_SCROLL_NONE:GTK_LIST_SCROLL_FOCUS,NULL);
+  return G_SOURCE_REMOVE;
+}
+static void dropDownShown(GtkWidget *popover,gpointer dropDown)
+{
+  g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,dropDownScrollToSelected,g_object_ref(dropDown),g_object_unref);
+}
+
 static NSInteger popupItemIndex(NSPopUpButton *popup,guint position)
 {
   NSArray *indices=popupListedIndices(popup);
@@ -1152,8 +1209,9 @@ static void popupItemSetup(GtkSignalListItemFactory *factory, GtkListItem *item,
 static void popupItemBind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer unused)
 {
   NSPopUpButton *popup = g_object_get_data(G_OBJECT(factory), "appkit-popup");
-  NSInteger index = popupItemIndex(popup, gtk_list_item_get_position(item));
   GtkStringObject *value = gtk_list_item_get_item(item);
+  gpointer listed = value ? g_object_get_data(G_OBJECT(value), "appkit-popup-index") : NULL;
+  NSInteger index = listed ? GPOINTER_TO_INT(listed)-1 : popupItemIndex(popup, gtk_list_item_get_position(item));
   id<NSMenuItem> menuItem=index>=0?[popup itemAtIndex:index]:nil;
   BOOL separator=menuItem.isSeparatorItem;
   BOOL enabled=menuItem && menuItem.isEnabled && !separator;
@@ -1961,11 +2019,16 @@ void GTK4AdwaitaEndSupportPass(void)
     } else {
     // Initialize the model before GtkConstraintLayout measures the widget;
     // an empty dropdown has a different minimum from its populated control.
-    GtkStringList *strings=gtk_string_list_new(NULL);
     NSPopUpButton *popup=(id)view;
-    for(id<NSMenuItem> item in popup.itemArray)
-      if(!popupItemHidden(item)) gtk_string_list_append(strings,(item.title?:@"").UTF8String);
+    GtkStringList *strings=popupStrings(popup);
     widget = gtk_drop_down_new(G_LIST_MODEL(strings), NULL);
+    GtkExpression *title=gtk_property_expression_new(GTK_TYPE_STRING_OBJECT,NULL,"string");
+    gtk_drop_down_set_expression(GTK_DROP_DOWN(widget),title);
+    gtk_expression_unref(title);
+#if GTK_CHECK_VERSION(4,12,0)
+    gtk_drop_down_set_search_match_mode(GTK_DROP_DOWN(widget),GTK_STRING_FILTER_MATCH_MODE_PREFIX);
+#endif
+    dropDownSearch(widget);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(widget),popupListPosition(popup,popup.indexOfSelectedItem));
     GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
     g_object_set_data_full(G_OBJECT(factory), "appkit-popup", [view retain], releaseObject);
@@ -1980,6 +2043,8 @@ void GTK4AdwaitaEndSupportPass(void)
     g_signal_connect(press,"pressed",G_CALLBACK(dropDownPressed),self);
     gtk_widget_add_controller(widget,GTK_EVENT_CONTROLLER(press));
     g_signal_connect(widget,"activate",G_CALLBACK(popUpWillOpen),self);
+    GtkWidget *list=findWidgetOfType(widget,GTK_TYPE_POPOVER);
+    if(list) g_signal_connect_after(list,"map",G_CALLBACK(dropDownShown),widget);
     dropDownEmptyTitle(widget,popup);
     }
     compactControl(widget,_scale,GTK4AdwaitaInputHeight);
@@ -2820,11 +2885,10 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
         continue;
       }
       if (![signature isEqual:(id)g_object_get_data(G_OBJECT(widget), "appkit-popup-items")]) {
-        GtkStringList *strings = gtk_string_list_new(NULL);
-        for (id<NSMenuItem> item in [popup itemArray])
-          if (!popupItemHidden(item)) gtk_string_list_append(strings, [[item title] UTF8String] ?: "");
+        GtkStringList *strings = popupStrings(popup);
         gtk_drop_down_set_model(GTK_DROP_DOWN(widget), G_LIST_MODEL(strings));
         g_object_unref(strings);
+        dropDownSearch(widget);
         g_object_set_data_full(G_OBJECT(widget), "appkit-popup-items", [signature copy], releaseObject);
       }
       gtk_drop_down_set_selected(GTK_DROP_DOWN(widget), popupListPosition(popup, [popup indexOfSelectedItem]));
