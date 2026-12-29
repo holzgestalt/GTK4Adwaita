@@ -3,13 +3,22 @@
 #import "GTK4AdwaitaWindow.h"
 #include <string.h>
 #import "GTK4AdwaitaGuard.h"
+#import "GTK4AdwaitaImages.h"
 
 @interface NSTableView (GTK4AdwaitaTablePrivate)
 - (id)_prototypeCellViewFromTableColumn:(NSTableColumn *)column;
 - (id)_objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row;
 - (CGFloat)_rowHeightForRow:(NSInteger)row;
 - (NSTableRowView *)_delegateRowViewForRow:(NSInteger)row;
+- (void)_willDisplayCell:(NSCell *)cell forTableColumn:(NSTableColumn *)column row:(NSInteger)row;
+- (void)_setObjectValue:(id)value forTableColumn:(NSTableColumn *)column row:(NSInteger)row;
+- (BOOL)_shouldEditTableColumn:(NSTableColumn *)column row:(NSInteger)row;
 @end
+
+/* What a column of a cell-based table shows: the string of its cell, a
+   check box for a switch cell, or a button for a button cell without a
+   title, as a link per row. */
+typedef enum { GTK4AdwaitaColumnText, GTK4AdwaitaColumnSwitch, GTK4AdwaitaColumnButton } GTK4AdwaitaColumnKind;
 @interface GTK4AdwaitaTable (Private)
 + (id)peerForTable:(NSTableView *)table inWindow:(NSWindow *)window;
 - (NSView *)cellForRow:(NSInteger)row;
@@ -35,6 +44,8 @@
   NSTableColumn *_column;
   GtkWidget *_icon;
   GtkWidget *_label;
+  GtkWidget *_control;
+  GTK4AdwaitaColumnKind _kind;
 }
 @end
 @implementation GTK4AdwaitaRow
@@ -44,6 +55,7 @@
 @public
   GTK4AdwaitaTable *_peer;
   NSTableColumn *_column;
+  GTK4AdwaitaColumnKind _kind;
 }
 @end
 @implementation GTK4AdwaitaColumn
@@ -150,6 +162,87 @@ static void groupToggled(GtkButton *button, gpointer data)
   id item = [outline itemAtRow:gtk_list_item_get_position(row->_item)];
   if ([outline isItemExpanded:item]) [outline collapseItem:item]; else [outline expandItem:item];
 }
+/* A table whose columns show cells: it has no cell view prototypes, and
+   its delegate makes no views. */
+static BOOL cellBasedTable(NSTableView *table)
+{
+  id delegate = [table delegate];
+  if ([[table valueForKey:@"_registeredViews"] count]) return NO;
+  if ([table isKindOfClass:NSOutlineView.class])
+    return ![delegate respondsToSelector:@selector(outlineView:viewForTableColumn:item:)];
+  return ![delegate respondsToSelector:@selector(tableView:viewForTableColumn:row:)];
+}
+static BOOL switchCell(NSCell *cell)
+{
+  return [cell isKindOfClass:NSButtonCell.class] && [cell image]
+    && [cell image] == [NSImage imageNamed:@"NSSwitch"];
+}
+static GTK4AdwaitaColumnKind columnKind(NSTableView *table, NSTableColumn *column)
+{
+  if (!cellBasedTable(table)) return GTK4AdwaitaColumnText;
+  NSCell *cell = [column dataCell];
+  if (switchCell(cell)) return GTK4AdwaitaColumnSwitch;
+  if ([cell isKindOfClass:NSButtonCell.class] && ![[cell title] length]) return GTK4AdwaitaColumnButton;
+  return GTK4AdwaitaColumnText;
+}
+/* The cell AppKit would draw: the column's cell with the row's value, as
+   the delegate's tableView:willDisplayCell:forTableColumn:row: leaves it. */
+static NSCell *preparedCell(NSTableView *table, NSTableColumn *column, NSInteger row, id value)
+{
+  NSInteger index = [[table tableColumns] indexOfObjectIdenticalTo:column];
+  if (index == NSNotFound) return nil;
+  NSCell *cell = [table preparedCellAtColumn:index row:row];
+  [cell setObjectValue:value];
+  [table _willDisplayCell:cell forTableColumn:column row:row];
+  return cell;
+}
+static void populateRow(GTK4AdwaitaTable *peer, GTK4AdwaitaRow *row);
+static void repopulateRow(GTK4AdwaitaRow *row)
+{
+  GTK4AdwaitaTable *peer = row->_peer;
+  BOOL synchronizing = peer->_synchronizing;
+  peer->_synchronizing = YES;
+  populateRow(peer,row);
+  peer->_synchronizing = synchronizing;
+}
+/* A click on a switch cell's check box edits the row as a click on the cell
+   does: if the delegate lets it, the value goes to the column's binding or
+   the data source. The check box then shows the value the row has. */
+static void cellSwitchToggledGuarded(GtkCheckButton *button, gpointer data)
+{
+  GTK4AdwaitaRow *row = data;
+  GTK4AdwaitaTable *peer = row->_peer;
+  if (!peer || peer->_synchronizing || !row->_column) return;
+  NSTableView *table = peer->_table;
+  NSInteger index = gtk_list_item_get_position(row->_item);
+  if (index < 0 || index >= [table numberOfRows]) return;
+  if ([table _shouldEditTableColumn:row->_column row:index]) {
+    NSInteger state = gtk_check_button_get_active(button) ? NSOnState : NSOffState;
+    [table _setObjectValue:[NSNumber numberWithInteger:state] forTableColumn:row->_column row:index];
+  }
+  if (row->_peer && row->_item) repopulateRow(row);
+}
+static void cellSwitchToggled(GtkCheckButton *button, gpointer data)
+{ GTK4_GUARD(cellSwitchToggledGuarded(button,data);) }
+/* A button cell sends its action from the table, whose clicked row and
+   column are the button's. */
+static void cellButtonClickedGuarded(GtkButton *button, gpointer data)
+{
+  GTK4AdwaitaRow *row = data;
+  GTK4AdwaitaTable *peer = row->_peer;
+  if (!peer || !row->_column) return;
+  NSTableView *table = peer->_table;
+  NSInteger index = gtk_list_item_get_position(row->_item);
+  NSInteger column = [[table tableColumns] indexOfObjectIdenticalTo:row->_column];
+  if (index < 0 || index >= [table numberOfRows] || column == NSNotFound) return;
+  NSCell *cell = preparedCell(table,row->_column,index,[table _objectValueForTableColumn:row->_column row:index]);
+  if (![cell isEnabled] || ![cell action]) return;
+  [table setValue:[NSNumber numberWithInteger:index] forKey:@"clickedRow"];
+  [table setValue:[NSNumber numberWithInteger:column] forKey:@"clickedColumn"];
+  [NSApp sendAction:[cell action] to:[cell target] from:table];
+}
+static void cellButtonClicked(GtkButton *button, gpointer data)
+{ GTK4_GUARD(cellButtonClickedGuarded(button,data);) }
 static void setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
 {
   GTK4AdwaitaRow *row = [GTK4AdwaitaRow new];
@@ -161,7 +254,10 @@ static void setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer
   if (display && !g_object_get_data(G_OBJECT(display), "appkit-disclosure-style")) {
     GtkCssProvider *provider = gtk_css_provider_new();
     gtk_css_provider_load_from_data(provider,
-      "button.gnustep-disclosure { min-width: 16px; min-height: 16px; padding: 0; margin: 0; }", -1);
+      "button.gnustep-disclosure { min-width: 16px; min-height: 16px; padding: 0; margin: 0; }"
+      // Switch and button cells fit their column and the row, as in AppKit.
+      "button.gnustep-cell-button { min-width: 16px; min-height: 16px; padding: 0; margin: 0; }"
+      "checkbutton.gnustep-cell-switch { min-height: 0; padding: 0; margin: 0; }", -1);
     gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_set_data_full(G_OBJECT(display), "appkit-disclosure-style", provider, g_object_unref);
   }
@@ -193,6 +289,25 @@ static void setupColumn(GtkSignalListItemFactory *factory, GtkListItem *item, gp
   gtk_label_set_ellipsize(GTK_LABEL(row->_label),PANGO_ELLIPSIZE_END);
   gtk_widget_set_hexpand(row->_label,TRUE);
   gtk_box_append(GTK_BOX(row->_box),row->_label);
+  row->_kind = column->_kind;
+  if (row->_kind == GTK4AdwaitaColumnSwitch) {
+    row->_control = gtk_check_button_new();
+    gtk_widget_add_css_class(row->_control,"gnustep-cell-switch");
+    g_signal_connect(row->_control,"toggled",G_CALLBACK(cellSwitchToggled),row);
+  } else if (row->_kind == GTK4AdwaitaColumnButton) {
+    row->_control = gtk_button_new();
+    gtk_widget_add_css_class(row->_control,"flat");
+    gtk_widget_add_css_class(row->_control,"gnustep-cell-button");
+    gtk_widget_set_focusable(row->_control,FALSE);
+    g_signal_connect(row->_control,"clicked",G_CALLBACK(cellButtonClicked),row);
+  }
+  if (row->_control) {
+    gtk_widget_set_visible(row->_label,FALSE);
+    gtk_widget_set_hexpand(row->_control,TRUE);
+    gtk_widget_set_halign(row->_control,GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(row->_control,GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row->_box),row->_control);
+  }
 }
 static void updateOutlineRow(GTK4AdwaitaTable *peer,GTK4AdwaitaRow *row)
 {
@@ -272,6 +387,31 @@ static void populateRow(GTK4AdwaitaTable *peer, GTK4AdwaitaRow *row)
       [(NSTableCellView *)prototype setObjectValue:value];
       image = [[(NSTableCellView *)prototype imageView] image];
       value = [[(NSTableCellView *)prototype textField] stringValue];
+    } else if (!prototype && cellBasedTable(peer->_table)) {
+      NSCell *cell = preparedCell(peer->_table,row->_column,index,value);
+      gtk_widget_set_sensitive(row->_control ?: row->_label,[cell isEnabled]);
+      if (row->_kind == GTK4AdwaitaColumnSwitch) {
+        BOOL synchronizing = peer->_synchronizing;
+        peer->_synchronizing = YES;
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(row->_control),[cell state] == NSOnState);
+        gtk_check_button_set_inconsistent(GTK_CHECK_BUTTON(row->_control),[cell state] == NSMixedState);
+        peer->_synchronizing = synchronizing;
+      } else if (row->_kind == GTK4AdwaitaColumnButton) {
+        NSImage *buttonImage = [cell image];
+        const char *icon = GTK4AdwaitaSymbolicIconForImage(buttonImage);
+        GdkTexture *buttonTexture = icon ? NULL : rowTexture(buttonImage);
+        if (icon) gtk_button_set_icon_name(GTK_BUTTON(row->_control),icon);
+        else if (buttonTexture) gtk_button_set_child(GTK_BUTTON(row->_control),gtk_image_new_from_paintable(GDK_PAINTABLE(buttonTexture)));
+        // A row without an image has no button, as AppKit draws none.
+        gtk_widget_set_opacity(row->_control,icon || buttonTexture ? 1 : 0);
+        if (!icon && !buttonTexture) gtk_widget_set_sensitive(row->_control,FALSE);
+      } else if ([cell isKindOfClass:NSTextFieldCell.class]) {
+        // The cell's string, through its formatter, at its alignment.
+        NSTextAlignment alignment = [cell alignment];
+        gtk_label_set_xalign(GTK_LABEL(row->_label),alignment == NSTextAlignmentRight ? 1
+          : alignment == NSTextAlignmentCenter ? 0.5 : 0);
+        value = [cell stringValue];
+      }
     }
     GdkTexture *texture = rowTexture(image);
     gtk_image_set_from_paintable(GTK_IMAGE(row->_icon), texture ? GDK_PAINTABLE(texture) : NULL);
@@ -512,7 +652,8 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
   NSDictionary *prototypes = [table valueForKey:@"_registeredViews"];
   BOOL columnView = [table headerView] != nil || table.numberOfColumns != 1 || !prototypes.count;
   if (columnView) {
-    for (NSTableColumn *column in table.tableColumns) if ([column isEditable]) return nil;
+    for (NSTableColumn *column in table.tableColumns)
+      if ([column isEditable] && columnKind(table,column) != GTK4AdwaitaColumnSwitch) return nil;
     for (NSView *view in prototypes.allValues) {
       if (![view isKindOfClass:NSTableCellView.class] || view.subviews.count != 1
           || view.subviews.firstObject != [(NSTableCellView *)view textField]) return nil;
@@ -541,6 +682,7 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
     for (NSTableColumn *column in table.tableColumns) {
       GTK4AdwaitaColumn *context = [GTK4AdwaitaColumn new];
       context->_peer = peer; context->_column = [column retain];
+      context->_kind = columnKind(table,column);
       GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
       g_object_set_data_full(G_OBJECT(factory),"appkit-column-context",context,releaseRow);
       g_signal_connect(factory,"setup",G_CALLBACK(setupColumn),context);
