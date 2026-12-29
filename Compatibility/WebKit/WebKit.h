@@ -69,7 +69,8 @@ typedef NS_ENUM(NSInteger, WKUserScriptInjectionTime) {
 @end
 
 // The scripts the app adds to its pages and the handlers of their messages.
-// They are kept here; WebKitGTK doesn't run or deliver them yet.
+// With WebKitGTK, the pages run the scripts and send their messages to the
+// handlers.
 @interface WKUserContentController : NSObject
 @property (nonatomic, readonly, copy) NSArray<WKUserScript *> *userScripts;
 - (void)addUserScript:(WKUserScript *)userScript;

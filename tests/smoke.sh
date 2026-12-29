@@ -36,3 +36,11 @@ done
   "${link_flags[@]}" "${gui_libs[@]}" $(pkg-config --libs gtk4) -lgnustep-corebase -ldispatch -lz \
   -o "$build_dir/webkit"
 "$build_dir/webkit"
+# And with WebKitGTK, where it is installed.
+if pkg-config --exists webkitgtk-6.0; then
+  "${OBJC:-clang}" "${objc_flags[@]}" -fobjc-arc -fblocks -DGTK4_NATIVE_WEBKIT $(pkg-config --cflags gtk4 webkitgtk-6.0) \
+    -ICompatibility -include Compatibility/FontToolsPlatform.h tests/webkit.m Compatibility/FontToolsPlatform.m \
+    "${link_flags[@]}" "${gui_libs[@]}" $(pkg-config --libs gtk4 webkitgtk-6.0) -lgnustep-corebase -ldispatch -lz \
+    -o "$build_dir/webkit-native"
+  env -u DISPLAY GDK_BACKEND=wayland timeout 60s "$build_dir/webkit-native"
+fi

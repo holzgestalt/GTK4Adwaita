@@ -32,20 +32,52 @@ NSString * const WKErrorDomain = @"WKErrorDomain";
 }
 @end
 
+@interface WKScriptMessage ()
+@property (nonatomic, readwrite) id body;
+@property (nonatomic, readwrite, weak) WKWebView *webView;
+@property (nonatomic, readwrite, copy) NSString *name;
+@end
+
 @implementation WKScriptMessage
+@end
+
+@interface WKWebView ()
+- (void)addUserScript:(WKUserScript *)script;
+- (void)removeAllUserScripts;
+- (void)addScriptMessageHandlerNamed:(NSString *)name;
+- (void)removeScriptMessageHandlerNamed:(NSString *)name;
+@end
+
+/* The controller keeps its scripts and handlers, and gives them to the
+   WebKitGTK view of each web view that uses it, now and when it makes one. */
+@interface WKUserContentController ()
+- (void)addWebView:(WKWebView *)webView;
+- (id<WKScriptMessageHandler>)handlerNamed:(NSString *)name;
 @end
 
 @implementation WKUserContentController {
     NSMutableArray<WKUserScript *> *_scripts;
     NSMutableDictionary<NSString *, id<WKScriptMessageHandler>> *_handlers;
+    NSHashTable *_webViews;
 }
 
 - (instancetype)init {
     if ((self = [super init])) {
         _scripts = [NSMutableArray array];
         _handlers = [NSMutableDictionary dictionary];
+        _webViews = [NSHashTable weakObjectsHashTable];
     }
     return self;
+}
+
+- (void)addWebView:(WKWebView *)webView {
+    [_webViews addObject:webView];
+    for (WKUserScript *script in _scripts) [webView addUserScript:script];
+    for (NSString *name in _handlers) [webView addScriptMessageHandlerNamed:name];
+}
+
+- (id<WKScriptMessageHandler>)handlerNamed:(NSString *)name {
+    return name ? _handlers[name] : nil;
 }
 
 - (NSArray<WKUserScript *> *)userScripts {
@@ -53,11 +85,14 @@ NSString * const WKErrorDomain = @"WKErrorDomain";
 }
 
 - (void)addUserScript:(WKUserScript *)userScript {
-    if (userScript) [_scripts addObject:userScript];
+    if (!userScript) return;
+    [_scripts addObject:userScript];
+    for (WKWebView *webView in [_webViews allObjects]) [webView addUserScript:userScript];
 }
 
 - (void)removeAllUserScripts {
     [_scripts removeAllObjects];
+    for (WKWebView *webView in [_webViews allObjects]) [webView removeAllUserScripts];
 }
 
 - (void)addScriptMessageHandler:(id<WKScriptMessageHandler>)scriptMessageHandler name:(NSString *)name {
@@ -67,14 +102,17 @@ NSString * const WKErrorDomain = @"WKErrorDomain";
     }
     // WebKit keeps its handlers, as here.
     _handlers[name] = scriptMessageHandler;
+    for (WKWebView *webView in [_webViews allObjects]) [webView addScriptMessageHandlerNamed:name];
 }
 
 - (void)removeScriptMessageHandlerForName:(NSString *)name {
-    if (name) [_handlers removeObjectForKey:name];
+    if (!name || !_handlers[name]) return;
+    [_handlers removeObjectForKey:name];
+    for (WKWebView *webView in [_webViews allObjects]) [webView removeScriptMessageHandlerNamed:name];
 }
 
 - (void)removeAllScriptMessageHandlers {
-    [_handlers removeAllObjects];
+    for (NSString *name in [_handlers allKeys]) [self removeScriptMessageHandlerForName:name];
 }
 @end
 
@@ -169,6 +207,35 @@ static id objectFromJSCValue(JSCValue *value, NSError **error) {
     return result;
 }
 
+/* A script message channel of a web view, the data of its signal handler. */
+@interface GTK4WKMessageChannel : NSObject {
+@public
+    __weak WKWebView *webView;
+    NSString *name;
+}
+@end
+
+@implementation GTK4WKMessageChannel
+@end
+
+static void releaseChannel(gpointer data, GClosure *closure) {
+    GTK4WKMessageChannel *channel = (__bridge_transfer GTK4WKMessageChannel *)data;
+    (void)channel;
+}
+
+static void scriptMessageReceived(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    GTK4WKMessageChannel *channel = (__bridge GTK4WKMessageChannel *)data;
+    WKWebView *webView = channel->webView;
+    WKUserContentController *controller = webView.configuration.userContentController;
+    id<WKScriptMessageHandler> handler = [controller handlerNamed:channel->name];
+    if (!handler) return;
+    WKScriptMessage *message = [WKScriptMessage new];
+    message.body = objectFromJSCValue(value, NULL);
+    message.webView = webView;
+    message.name = channel->name;
+    [handler userContentController:controller didReceiveScriptMessage:message];
+}
+
 static void javaScriptFinished(GObject *object, GAsyncResult *asyncResult, gpointer data) {
     void (^handler)(id, NSError *) = (__bridge_transfer void (^)(id, NSError *))data;
     GError *gError = NULL;
@@ -239,6 +306,51 @@ static void releaseBrowser(gpointer data) { id owner = (__bridge_transfer id)dat
         // Page scripts only: scripts the app evaluates run either way, as on macOS.
         webkit_settings_set_enable_javascript_markup(settings, preferences == nil || preferences.javaScriptEnabled);
     }
+#endif
+}
+
+- (void)addUserScript:(WKUserScript *)script {
+#ifdef GTK4_NATIVE_WEBKIT
+    if (!_webView) return;
+    WebKitUserScript *userScript = webkit_user_script_new(script.source.UTF8String ?: "",
+        script.isForMainFrameOnly ? WEBKIT_USER_CONTENT_INJECT_TOP_FRAME : WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+        script.injectionTime == WKUserScriptInjectionTimeAtDocumentStart
+            ? WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START : WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
+        NULL, NULL);
+    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(_webView), userScript);
+    webkit_user_script_unref(userScript);
+#endif
+}
+
+- (void)removeAllUserScripts {
+#ifdef GTK4_NATIVE_WEBKIT
+    if (_webView) webkit_user_content_manager_remove_all_scripts(webkit_web_view_get_user_content_manager(_webView));
+#endif
+}
+
+- (void)addScriptMessageHandlerNamed:(NSString *)name {
+#ifdef GTK4_NATIVE_WEBKIT
+    if (!_webView) return;
+    WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(_webView);
+    GTK4WKMessageChannel *channel = [GTK4WKMessageChannel new];
+    channel->webView = self;
+    channel->name = [name copy];
+    NSString *signal = [@"script-message-received::" stringByAppendingString:name];
+    g_signal_connect_data(manager, signal.UTF8String, G_CALLBACK(scriptMessageReceived),
+        (__bridge_retained void *)channel, releaseChannel, 0);
+    webkit_user_content_manager_register_script_message_handler(manager, name.UTF8String, NULL);
+#endif
+}
+
+- (void)removeScriptMessageHandlerNamed:(NSString *)name {
+#ifdef GTK4_NATIVE_WEBKIT
+    if (!_webView) return;
+    WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(_webView);
+    webkit_user_content_manager_unregister_script_message_handler(manager, name.UTF8String, NULL);
+    guint signal = g_signal_lookup("script-message-received", G_OBJECT_TYPE(manager));
+    GQuark detail = g_quark_from_string(name.UTF8String);
+    g_signal_handlers_disconnect_matched(manager, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DETAIL | G_SIGNAL_MATCH_FUNC,
+        signal, detail, NULL, G_CALLBACK(scriptMessageReceived), NULL);
 #endif
 }
 
@@ -326,6 +438,8 @@ static void releaseBrowser(gpointer data) { id owner = (__bridge_transfer id)dat
 
 - (void)forgetWebView {
     if (!_webView) return;
+    g_signal_handlers_disconnect_matched(webkit_web_view_get_user_content_manager(_webView), G_SIGNAL_MATCH_FUNC,
+        0, 0, NULL, G_CALLBACK(scriptMessageReceived), NULL);
     g_signal_handlers_disconnect_by_data(_webView, (__bridge void *)self);
     g_object_remove_weak_pointer(G_OBJECT(_webView), (gpointer *)&_webView);
     _webView = NULL;
@@ -340,6 +454,7 @@ static void releaseBrowser(gpointer data) { id owner = (__bridge_transfer id)dat
     g_object_add_weak_pointer(G_OBJECT(widget), (gpointer *)&_webView);
     g_signal_connect(widget, "load-changed", G_CALLBACK(loadChanged), (__bridge void *)self);
     g_signal_connect(widget, "load-failed", G_CALLBACK(loadFailed), (__bridge void *)self);
+    [self.configuration.userContentController addWebView:self];
     [self applyPreferences];
     [self setDrawsBackground:!_transparent];
     [self applyLoad];
