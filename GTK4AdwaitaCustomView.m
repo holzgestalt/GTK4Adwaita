@@ -60,7 +60,9 @@ static void customMeasure(GtkWidget *widget, GtkOrientation orientation, int for
 }
 GTK4_GUARDED_MEASURE(customMeasure)
 // GTK4_ADWAITA_SHOW_ISLANDS=1 outlines every island in yellow, to show where
-// AppKit draws inside the GTK scene and how large each island is.
+// AppKit draws inside the GTK scene and how large each island is. A control
+// that draws itself, as a subclass that overrides its drawing or tracking,
+// is outlined too: AppKit draws it in place of a native widget.
 static BOOL outlineIslands(void)
 {
   static int outline=-1;
@@ -118,7 +120,8 @@ static void customSnapshot(GtkWidget *widget,GtkSnapshot *snapshot)
   [drawing snapshot:snapshot];
   for (GtkWidget *child=gtk_widget_get_first_child(widget);child;child=gtk_widget_get_next_sibling(child))
     gtk_widget_snapshot_child(widget,child,snapshot);
-  if (drawing->island && outlineIslands()) {
+  if ((drawing->island || (!drawing->windowContent && [drawing->source isKindOfClass:[NSControl class]]))
+      && outlineIslands()) {
     GskRoundedRect bounds;
     float widths[4]={1,1,1,1};
     GdkRGBA yellow={1,.85,0,1}, colors[4]={yellow,yellow,yellow,yellow};
