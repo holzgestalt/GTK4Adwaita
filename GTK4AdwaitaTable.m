@@ -33,6 +33,7 @@
   gint64 _bindFrame;
   GObject *_representedItem;
   NSTableColumn *_column;
+  GtkWidget *_icon;
   GtkWidget *_label;
 }
 @end
@@ -170,6 +171,10 @@ static void setupColumn(GtkSignalListItemFactory *factory, GtkListItem *item, gp
   setup(factory,item,column->_peer);
   GTK4AdwaitaRow *row = g_object_get_data(G_OBJECT(item),"appkit-row");
   row->_column = [column->_column retain];
+  row->_icon = gtk_image_new();
+  gtk_image_set_pixel_size(GTK_IMAGE(row->_icon),16);
+  gtk_widget_set_visible(row->_icon,FALSE);
+  gtk_box_append(GTK_BOX(row->_box),row->_icon);
   row->_label = gtk_label_new("");
   gtk_label_set_xalign(GTK_LABEL(row->_label),0);
   gtk_label_set_ellipsize(GTK_LABEL(row->_label),PANGO_ELLIPSIZE_END);
@@ -196,6 +201,31 @@ static void updateOutlineRow(GTK4AdwaitaTable *peer,GTK4AdwaitaRow *row)
   peer->_synchronizing=synchronizing;
   gtk_widget_set_margin_start(row->_box,4+MAX(0,[outline levelForRow:index])*outline.indentationPerLevel*peer->_scale);
 }
+/* The texture of an image, kept as long as the image. */
+@interface GTK4AdwaitaRowTexture : NSObject { @public GdkTexture *_texture; }
+@end
+@implementation GTK4AdwaitaRowTexture
+- (void)dealloc { if(_texture) g_object_unref(_texture); [super dealloc]; }
+@end
+static GdkTexture *rowTexture(NSImage *image)
+{
+  static NSMapTable *textures;
+  if (!image) return NULL;
+  if (!textures) textures=[[NSMapTable weakToStrongObjectsMapTable] retain];
+  GTK4AdwaitaRowTexture *entry=[textures objectForKey:image];
+  if (!entry) {
+    NSBitmapImageRep *rep=[NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
+    NSData *png=[rep representationUsingType:NSPNGFileType properties:@{}];
+    entry=[[GTK4AdwaitaRowTexture new] autorelease];
+    if (png) {
+      GBytes *bytes=g_bytes_new([png bytes],[png length]);
+      entry->_texture=gdk_texture_new_from_bytes(bytes,NULL);
+      g_bytes_unref(bytes);
+    }
+    [textures setObject:entry forKey:image];
+  }
+  return entry->_texture;
+}
 static void populateRow(GTK4AdwaitaTable *peer, GTK4AdwaitaRow *row)
 {
   GtkListItem *item = row->_item;
@@ -211,10 +241,28 @@ static void populateRow(GTK4AdwaitaTable *peer, GTK4AdwaitaRow *row)
       if (index < content.count) value = content[index];
     }
     NSView *prototype = [peer->_table _prototypeCellViewFromTableColumn:row->_column];
+    // Without a registered prototype, a delegate may make the cell views in
+    // code, as TextMate's file browser does: show their text and image.
+    NSImage *image = nil;
+    if (![prototype isKindOfClass:NSTableCellView.class]) {
+      id delegate = [peer->_table delegate];
+      if ([peer->_table isKindOfClass:NSOutlineView.class]
+          && [delegate respondsToSelector:@selector(outlineView:viewForTableColumn:item:)]) {
+        id item = [(NSOutlineView *)peer->_table itemAtRow:index];
+        prototype = [delegate outlineView:(NSOutlineView *)peer->_table viewForTableColumn:row->_column item:item];
+        if (!value) value = item;
+      } else if (![peer->_table isKindOfClass:NSOutlineView.class]
+          && [delegate respondsToSelector:@selector(tableView:viewForTableColumn:row:)])
+        prototype = [delegate tableView:peer->_table viewForTableColumn:row->_column row:index];
+    }
     if ([prototype isKindOfClass:NSTableCellView.class]) {
       [(NSTableCellView *)prototype setObjectValue:value];
+      image = [[(NSTableCellView *)prototype imageView] image];
       value = [[(NSTableCellView *)prototype textField] stringValue];
     }
+    GdkTexture *texture = rowTexture(image);
+    gtk_image_set_from_paintable(GTK_IMAGE(row->_icon), texture ? GDK_PAINTABLE(texture) : NULL);
+    gtk_widget_set_visible(row->_icon, texture != NULL);
     NSString *text = [value isKindOfClass:NSAttributedString.class] ? [value string] : [value description];
     gtk_label_set_text(GTK_LABEL(row->_label),[text UTF8String] ?: "");
     row->_generation = peer->_generation;
