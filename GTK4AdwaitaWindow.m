@@ -337,6 +337,7 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
     gtk_window_set_deletable(GTK_WINDOW(_host), ([owner styleMask] & NSClosableWindowMask) != 0);
     gtk_window_set_resizable(GTK_WINDOW(_host), ([owner styleMask] & NSResizableWindowMask) != 0);
     _header = adw_header_bar_new();
+    adw_header_bar_set_show_title(ADW_HEADER_BAR(_header), [owner titleVisibility] != NSWindowTitleHidden);
     AdwToolbarView *toolbar = ADW_TOOLBAR_VIEW(adw_toolbar_view_new());
     adw_toolbar_view_add_top_bar(toolbar, _header);
     adw_window_set_content(ADW_WINDOW(_host), GTK_WIDGET(toolbar));
@@ -812,6 +813,8 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
 }
 - (void)setSubtitle:(NSString *)subtitle
 {
+  // A hidden title stays the window's, for window switchers.
+  adw_header_bar_set_show_title(ADW_HEADER_BAR(_header), [window titleVisibility] != NSWindowTitleHidden);
   GtkWidget *title = NULL;
   if ([subtitle length]) {
     const char *windowTitle = gtk_window_get_title(GTK_WINDOW(_host));

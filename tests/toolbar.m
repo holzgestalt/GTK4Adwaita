@@ -1,11 +1,13 @@
 #import <AppKit/AppKit.h>
 #import "GTK4AdwaitaWindow.h"
+#include <adwaita.h>
 
 /* A toolbar with a segmented control between flexible spaces, as TextMate's
    About window, in a window too narrow for it: the segments show whole and
    centred, as a segmented control has no entry in the overflow menu, and
    the window is wide enough for them. No overflow button shows, as no
-   button could go in it. */
+   button could go in it. Its title is hidden, as the About window's: the
+   header doesn't show it, but the window keeps it for window switchers. */
 
 #define CHECK(value, message) NSCAssert((value), (message))
 
@@ -62,6 +64,8 @@ int main(int argc, char **argv)
   [toolbar setDelegate:pages];
   [toolbar setDisplayMode:NSToolbarDisplayModeIconOnly];
   [window setToolbar:toolbar];
+  [window setTitle:@"About TextMate"];
+  [window setTitleVisibility:NSWindowTitleHidden];
   [window makeKeyAndOrderFront:nil]; pump(1.5);
 
   GtkWidget *host=GTK_WIDGET(GTK4AdwaitaHostForWindow(window));
@@ -91,6 +95,15 @@ int main(int argc, char **argv)
   for (NSValue *each in menus)
     if (!g_strcmp0(gtk_menu_button_get_icon_name([each pointerValue]),"view-more-symbolic"))
       CHECK(!gtk_widget_get_visible([each pointerValue]), @"no overflow button shows without buttons to hold");
+
+  NSMutableArray *headers=[NSMutableArray array];
+  collect(toplevel, ADW_TYPE_HEADER_BAR, headers);
+  CHECK([headers count]==1, @"the window has a header bar");
+  AdwHeaderBar *header=[[headers firstObject] pointerValue];
+  CHECK(!adw_header_bar_get_show_title(header), @"the header doesn't show a hidden title");
+  CHECK(!g_strcmp0(gtk_window_get_title(GTK_WINDOW(toplevel)),"About TextMate"), @"the window keeps a hidden title");
+  [window setTitleVisibility:NSWindowTitleVisible]; pump(.3);
+  CHECK(adw_header_bar_get_show_title(header), @"the header shows the title again");
 
   printf("toolbar tests passed\n");
   [window close];
