@@ -3053,9 +3053,21 @@ GTK4_GUARDED_SOURCE(tabBarResynchronize)
   GSTabBar *bar=g_object_get_data(G_OBJECT(tabs),"appkit-view");
   GSTabBarItem *item=g_object_get_data(G_OBJECT(page),"appkit-tab-item");
   NSUInteger index=_invalidated?NSNotFound:[bar indexOfItem:item];
+  // Libadwaita waits for an answer: keep the page, which goes once its item
+  // has gone. The delegate may ask to save the document first, in a sheet
+  // whose modal loop GTK can't serve from inside this signal: close the
+  // item once GTK has returned.
+  adw_tab_view_close_page_finish(tabs,page,FALSE);
+  if(index!=NSNotFound)
+    [[NSRunLoop mainRunLoop] performSelector:@selector(closeTabBarItem:) target:self
+      argument:@[bar,item] order:0 modes:@[NSDefaultRunLoopMode,NSModalPanelRunLoopMode]];
+}
+- (void)closeTabBarItem:(NSArray *)barAndItem
+{
+  if(_invalidated) return;
+  GSTabBar *bar=barAndItem[0];
+  NSUInteger index=[bar indexOfItem:barAndItem[1]];
   if(index!=NSNotFound) [bar performCloseItemAtIndex:index];
-  // Libadwaita waits for an answer; the page goes once its item has gone.
-  adw_tab_view_close_page_finish(tabs,page,[bar indexOfItem:item]==NSNotFound);
   [self scheduleTabBarSynchronization];
 }
 - (void)tabBarView:(AdwTabView *)tabs reordered:(AdwTabPage *)page to:(int)position
