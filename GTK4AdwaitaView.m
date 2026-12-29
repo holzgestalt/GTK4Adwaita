@@ -2307,9 +2307,11 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
     if ((constraint.firstItem!=child && constraint.firstItem) || (constraint.secondItem && constraint.secondItem!=child)) {
       constrained=YES; break;
     }
-  if (fixed[0]<0 && intrinsic.width==NSViewNoIntrinsicMetric && !nativeControlSize(child) && !constrained)
+  // A separator is a line between the views, whatever frame it has.
+  BOOL separator=[child isKindOfClass:[NSBox class]] && [(NSBox *)child boxType]==NSBoxSeparator;
+  if (fixed[0]<0 && intrinsic.width==NSViewNoIntrinsicMetric && !nativeControlSize(child) && !constrained && !separator)
     minimumWidth=MAX(minimumWidth,lround(NSWidth(initial)*_scale));
-  if (fixed[1]<0 && intrinsic.height==NSViewNoIntrinsicMetric && !nativeControlSize(child) && !constrained)
+  if (fixed[1]<0 && intrinsic.height==NSViewNoIntrinsicMetric && !nativeControlSize(child) && !constrained && !separator)
     minimumHeight=MAX(minimumHeight,lround(NSHeight(initial)*_scale));
   gtk_widget_set_size_request(nativeChild,minimumWidth,minimumHeight);
 
@@ -2334,7 +2336,7 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
   stackHugging=stackHugging<=0?NSLayoutPriorityDefaultLow-0.00001:MIN(stackHugging,NSLayoutPriorityRequired-1);
   if (stackHugging>[child contentHuggingPriorityForOrientation:crossAxis]) cross=GTK_ALIGN_FILL;
   // A separator between the views spans the stack across (see build:).
-  if ([child isKindOfClass:[NSBox class]] && [(NSBox *)child boxType]==NSBoxSeparator) cross=GTK_ALIGN_FILL;
+  if (separator) cross=GTK_ALIGN_FILL;
   if (horizontal) gtk_widget_set_valign(outer,cross); else gtk_widget_set_halign(outer,cross);
   if (horizontal) gtk_widget_set_halign(outer,expands?GTK_ALIGN_FILL:GTK_ALIGN_START);
   else gtk_widget_set_valign(outer,expands?GTK_ALIGN_FILL:GTK_ALIGN_START);

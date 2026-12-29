@@ -6,7 +6,8 @@
 /* A list between two bars, as in TextMate's file browser: constraints stack
    a header, a divider, a scroll view, a divider and a button bar, and the
    bars are stack views. The scroll view takes the height the window has to
-   spare; the bars keep their natural heights. */
+   spare; the bars keep their natural heights, and a separator in
+   a bar is a line, whatever frame AppKit gave it. */
 
 #define CHECK(value, message) NSCAssert((value), (message))
 
@@ -40,6 +41,7 @@ static Bar *bar(NSArray *views)
   for (NSView *view in views) [stack addArrangedSubview:view];
   [stack setOrientation:NSUserInterfaceLayoutOrientationHorizontal];
   [stack setAlignment:NSLayoutAttributeCenterY];
+  [stack setDistribution:NSStackViewDistributionFill];
   [stack setSpacing:4];
   [stack setEdgeInsets:NSEdgeInsetsMake(2,4,2,4)];
   return stack;
@@ -64,7 +66,10 @@ int main(int argc, char **argv)
   NSPopUpButton *folder=[[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES] autorelease];
   [folder addItemWithTitle:@"proj"];
   [folder setContentHuggingPriority:50 forOrientation:NSLayoutConstraintOrientationHorizontal];
-  Bar *header=bar(@[folder, separator(), button(@"<"), button(@">")]);
+  // A separator that AppKit gave a wide frame is still a line.
+  NSBox *headerSeparator=separator();
+  [headerSeparator setFrame:NSMakeRect(0,0,120,28)];
+  Bar *header=bar(@[folder, headerSeparator, button(@"<"), button(@">")]);
   NSView *spacer=[[NSView new] autorelease];
   [spacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
   Bar *actions=bar(@[button(@"+"), separator(), spacer, button(@"R"), button(@"S")]);
@@ -98,6 +103,11 @@ int main(int argc, char **argv)
   CHECK(actionsHeight<80, @"the button bar keeps its natural height");
   CHECK(headerHeight<80, @"the header keeps its natural height");
   CHECK(filesHeight>300, @"the list takes the height to spare");
+  int separatorWidth=gtk_widget_get_width([peers widgetForView:headerSeparator]);
+  int folderWidth=gtk_widget_get_width([peers widgetForView:folder]);
+  printf("separator %d folder %d\n",separatorWidth,folderWidth);
+  CHECK(separatorWidth<=2, @"a separator in a stack view is a line");
+  CHECK(folderWidth>150, @"the view that hugs least takes the bar's spare width");
 
   printf("bars tests passed\n");
   [window close];
