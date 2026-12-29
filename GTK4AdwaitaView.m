@@ -184,6 +184,17 @@ static int wrappedLines(GtkWidget *label,int height)
 /* A label of several lines starts at the top, beside an icon at its first
    line; its text can need fewer lines than AppKit measured for it. A
    single line stays centred as GNUstep draws it. */
+// The width a required constraint gives a view, wherever it is installed.
+static CGFloat requiredWidth(NSView *view)
+{
+  NSMutableArray *constraints=[NSMutableArray arrayWithArray:view.constraints];
+  if (view.superview) [constraints addObjectsFromArray:view.superview.constraints];
+  for (NSLayoutConstraint *c in constraints)
+    if (c.firstItem==view && !c.secondItem && c.firstAttribute==NSLayoutAttributeWidth
+        && c.relation==NSLayoutRelationEqual && c.priority>=NSLayoutPriorityRequired && c.constant>0)
+      return c.constant;
+  return 0;
+}
 static void setWrappedLines(GtkWidget *label,int lines)
 {
   if (gtk_label_get_lines(GTK_LABEL(label))!=lines) gtk_label_set_lines(GTK_LABEL(label),lines);
@@ -696,6 +707,7 @@ static BOOL customView(NSView *view)
     : [view isKindOfClass:[NSStepper class]] ? [NSStepper class]
     : [view isKindOfClass:[NSSlider class]] ? [NSSlider class]
     : [view isKindOfClass:[NSProgressIndicator class]] ? [NSProgressIndicator class]
+    : [view isKindOfClass:[NSPopUpButton class]] ? [NSPopUpButton class]
     : [view isKindOfClass:[NSButton class]] ? [NSButton class]
     : [view isKindOfClass:[NSSearchField class]] ? [NSSearchField class]
     : [view isKindOfClass:[NSTextField class]] ? [NSTextField class]
@@ -2089,8 +2101,14 @@ void GTK4AdwaitaEndSupportPass(void)
         pango_attr_list_insert(attrs, pango_attr_size_new_absolute([font pointSize] * _scale * PANGO_SCALE));
       }
       gtk_label_set_attributes(GTK_LABEL(widget), attrs);
-      if (g_object_get_data(G_OBJECT(widget), "appkit-wrapping-label"))
+      if (g_object_get_data(G_OBJECT(widget), "appkit-wrapping-label")) {
         setWrappedLines(widget, wrappedLines(widget, lround(NSHeight([field frame]) * _scale)));
+        // GTK measures a label's minimum height at its minimum width, a word
+        // per line. A label that a required constraint keeps at a width
+        // wraps at that width, as in AppKit, and is as tall as that needs.
+        CGFloat width=requiredWidth(field);
+        if (width>0) gtk_widget_set_size_request(widget,lround(width*_scale),-1);
+      }
       pango_attr_list_unref(attrs);
     }
   } else if ([view isKindOfClass:[NSImageView class]]) {
