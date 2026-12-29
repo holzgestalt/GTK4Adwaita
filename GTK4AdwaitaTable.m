@@ -18,7 +18,8 @@
 /* What a column of a cell-based table shows: the string of its cell, a
    check box for a switch cell, or a button for a button cell without a
    title, as a link per row. */
-typedef enum { GTK4AdwaitaColumnText, GTK4AdwaitaColumnSwitch, GTK4AdwaitaColumnButton } GTK4AdwaitaColumnKind;
+typedef enum { GTK4AdwaitaColumnText, GTK4AdwaitaColumnSwitch, GTK4AdwaitaColumnButton,
+  GTK4AdwaitaColumnEditableText } GTK4AdwaitaColumnKind;
 @interface GTK4AdwaitaTable (Private)
 + (id)peerForTable:(NSTableView *)table inWindow:(NSWindow *)window;
 - (NSView *)cellForRow:(NSInteger)row;
@@ -201,6 +202,7 @@ static GTK4AdwaitaColumnKind columnKind(NSTableView *table, NSTableColumn *colum
   if (!cellBasedTable(table)) return GTK4AdwaitaColumnText;
   NSCell *cell = [column dataCell];
   if (switchCell(cell)) return GTK4AdwaitaColumnSwitch;
+  if ([column isEditable] && [cell isKindOfClass:NSTextFieldCell.class]) return GTK4AdwaitaColumnEditableText;
   if ([cell isKindOfClass:NSButtonCell.class] && ![[cell title] length]) return GTK4AdwaitaColumnButton;
   return GTK4AdwaitaColumnText;
 }
@@ -262,6 +264,44 @@ static void cellButtonClickedGuarded(GtkButton *button, gpointer data)
 }
 static void cellButtonClicked(GtkButton *button, gpointer data)
 { GTK4_GUARD(cellButtonClickedGuarded(button,data);) }
+/* An editable text cell is an editable label. It edits only when the
+   delegate lets it, as AppKit asks before it edits a cell, and its text
+   goes through the cell's formatter to the column's binding or the data
+   source when editing ends. */
+static void cellEditingChangedGuarded(GObject *object, GParamSpec *spec, gpointer data)
+{
+  GTK4AdwaitaRow *row = data;
+  GTK4AdwaitaTable *peer = row->_peer;
+  if (!peer || peer->_synchronizing || !row->_column || !row->_bound) return;
+  GtkEditableLabel *label = GTK_EDITABLE_LABEL(object);
+  NSTableView *table = peer->_table;
+  NSInteger index = gtk_list_item_get_position(row->_item);
+  if (index < 0 || index >= [table numberOfRows]) return;
+  if (gtk_editable_label_get_editing(label)) {
+    if (![table _shouldEditTableColumn:row->_column row:index]) gtk_editable_label_stop_editing(label, FALSE);
+    return;
+  }
+  id old = [table _objectValueForTableColumn:row->_column row:index];
+  NSCell *cell = preparedCell(table,row->_column,index,old);
+  NSString *text = [NSString stringWithUTF8String:gtk_editable_get_text(GTK_EDITABLE(label)) ?: ""];
+  if (![text isEqualToString:[cell stringValue] ?: @""]) {
+    id value = text;
+    NSFormatter *formatter = [cell formatter];
+    if (formatter && ![formatter getObjectValue:&value forString:text errorDescription:NULL]) value = old;
+    [table _setObjectValue:value forTableColumn:row->_column row:index];
+  }
+  if (row->_peer && row->_item) repopulateRow(row);
+}
+static void cellEditingChanged(GObject *object, GParamSpec *spec, gpointer data)
+{ GTK4_GUARD(cellEditingChangedGuarded(object,spec,data);) }
+static void startEditing(GTK4AdwaitaRow *row, BOOL select)
+{
+  GtkWidget *label = row->_control;
+  if (!label || !gtk_widget_get_sensitive(label)) return;
+  gtk_widget_grab_focus(label);
+  gtk_editable_label_start_editing(GTK_EDITABLE_LABEL(label));
+  if (select) gtk_editable_select_region(GTK_EDITABLE(label), 0, -1);
+}
 static void setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
 {
   GTK4AdwaitaRow *row = [GTK4AdwaitaRow new];
@@ -313,6 +353,9 @@ static void setupColumn(GtkSignalListItemFactory *factory, GtkListItem *item, gp
     row->_control = gtk_check_button_new();
     gtk_widget_add_css_class(row->_control,"gnustep-cell-switch");
     g_signal_connect(row->_control,"toggled",G_CALLBACK(cellSwitchToggled),row);
+  } else if (row->_kind == GTK4AdwaitaColumnEditableText) {
+    row->_control = gtk_editable_label_new("");
+    g_signal_connect(row->_control,"notify::editing",G_CALLBACK(cellEditingChanged),row);
   } else if (row->_kind == GTK4AdwaitaColumnButton) {
     row->_control = gtk_button_new();
     gtk_widget_add_css_class(row->_control,"flat");
@@ -323,7 +366,7 @@ static void setupColumn(GtkSignalListItemFactory *factory, GtkListItem *item, gp
   if (row->_control) {
     gtk_widget_set_visible(row->_label,FALSE);
     gtk_widget_set_hexpand(row->_control,TRUE);
-    gtk_widget_set_halign(row->_control,GTK_ALIGN_CENTER);
+    gtk_widget_set_halign(row->_control,row->_kind == GTK4AdwaitaColumnEditableText ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER);
     gtk_widget_set_valign(row->_control,GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(row->_box),row->_control);
   }
@@ -424,6 +467,17 @@ static void populateRow(GTK4AdwaitaTable *peer, GTK4AdwaitaRow *row)
         // A row without an image has no button, as AppKit draws none.
         gtk_widget_set_opacity(row->_control,icon || buttonTexture ? 1 : 0);
         if (!icon && !buttonTexture) gtk_widget_set_sensitive(row->_control,FALSE);
+      } else if (row->_kind == GTK4AdwaitaColumnEditableText) {
+        GtkEditableLabel *label = GTK_EDITABLE_LABEL(row->_control);
+        NSTextAlignment alignment = [cell alignment];
+        gtk_editable_set_alignment(GTK_EDITABLE(label),alignment == NSTextAlignmentRight ? 1
+          : alignment == NSTextAlignmentCenter ? 0.5 : 0);
+        if (!gtk_editable_label_get_editing(label)) {
+          BOOL synchronizing = peer->_synchronizing;
+          peer->_synchronizing = YES;
+          gtk_editable_set_text(GTK_EDITABLE(label),[[cell stringValue] UTF8String] ?: "");
+          peer->_synchronizing = synchronizing;
+        }
       } else if ([cell isKindOfClass:NSTextFieldCell.class]) {
         // The cell's string, through its formatter, at its alignment.
         NSTextAlignment alignment = [cell alignment];
@@ -672,7 +726,8 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
   BOOL columnView = [table headerView] != nil || table.numberOfColumns != 1 || !prototypes.count;
   if (columnView) {
     for (NSTableColumn *column in table.tableColumns)
-      if ([column isEditable] && columnKind(table,column) != GTK4AdwaitaColumnSwitch) return nil;
+      if ([column isEditable] && columnKind(table,column) != GTK4AdwaitaColumnSwitch
+          && columnKind(table,column) != GTK4AdwaitaColumnEditableText) return nil;
     for (NSView *view in prototypes.allValues) {
       if (![view isKindOfClass:NSTableCellView.class] || view.subviews.count != 1
           || view.subviews.firstObject != [(NSTableCellView *)view textField]) return nil;
@@ -681,6 +736,7 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
   if (!columnView) for (NSView *view in [prototypes allValues]) if (![GTK4AdwaitaView supportsView:view]) return nil;
   GTK4AdwaitaTable *peer = [[[self alloc] init] autorelease];
   peer->_table = table; peer->_host = host;
+  peer->_pendingEditRow = peer->_pendingEditColumn = -1;
   peer->_standardRows = YES;
   if (!columnView)
     for (NSView *prototype in prototypes.allValues)
@@ -816,6 +872,34 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
   if (!view) view = [_table _prototypeCellViewFromTableColumn:column];
   if ([view isKindOfClass:[NSTableCellView class]]) [(NSTableCellView *)view setObjectValue:value];
   return view;
+}
+/* Starts the edit the table asked for once the row's label is on screen:
+   GTK makes a row's widgets when it shows the row, and scrolling to it
+   moves the focus to the row, which would end an edit started before. */
+- (void)startPendingEdit
+{
+  if (_pendingEditRow < 0) return;
+  if (_pendingEditColumn >= (NSInteger)[[_table tableColumns] count] || _pendingEditRow >= [_table numberOfRows]) {
+    _pendingEditRow = _pendingEditColumn = -1; return;
+  }
+  NSTableColumn *tableColumn = [_table tableColumns][_pendingEditColumn];
+  for (GTK4AdwaitaRow *row in [_rows allObjects]) {
+    if (row->_column == tableColumn && row->_bound && !row->_pending && row->_control
+        && gtk_widget_get_mapped(row->_control)
+        && (NSInteger)gtk_list_item_get_position(row->_item) == _pendingEditRow) {
+      _pendingEditRow = _pendingEditColumn = -1;
+      startEditing(row,_pendingEditSelect);
+      return;
+    }
+  }
+}
+- (BOOL)editColumn:(NSInteger)column row:(NSInteger)index select:(BOOL)select
+{
+  if (column < 0 || column >= (NSInteger)[[_table tableColumns] count]) return NO;
+  NSTableColumn *tableColumn = [_table tableColumns][column];
+  if (columnKind(_table,tableColumn) != GTK4AdwaitaColumnEditableText) return NO;
+  _pendingEditRow = index; _pendingEditColumn = column; _pendingEditSelect = select;
+  return YES;
 }
 - (void)reloadData
 {
@@ -975,6 +1059,7 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
       updateOutlineRow(self,row);
       if (row->_bridge) [row->_bridge synchronize];
     }
+    [self startPendingEdit];
     return YES;
   }
   BOOL visible = scroll && ![_table isHiddenOrHasHiddenAncestor] && [scroll window] == [_table window];
@@ -1033,6 +1118,7 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
     updateOutlineRow(self,row);
     if (row->_bridge) [row->_bridge synchronize];
   }
+  [self startPendingEdit];
   return YES;
 }
 - (void)scrollRowToVisible:(NSInteger)row

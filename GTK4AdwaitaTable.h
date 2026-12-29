@@ -26,6 +26,8 @@
   BOOL _outlineItemUpdatePending;
   GSNativeTableDropFeedback _dropFeedback;
   NSInteger _dropFeedbackRow;
+  NSInteger _pendingEditRow, _pendingEditColumn;
+  BOOL _pendingEditSelect;
 }
 + (id)attachedPeerForTable:(NSTableView *)table;
 + (id)attachedPeerForTable:(NSTableView *)table inWindow:(NSWindow *)window;
