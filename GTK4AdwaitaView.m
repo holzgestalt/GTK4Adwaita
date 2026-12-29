@@ -590,6 +590,89 @@ static GtkAlign stackCrossAlign(NSStackView *stack)
   if (alignment==NSLayoutAttributeWidth) return GTK_ALIGN_FILL;
   return GTK_ALIGN_CENTER;
 }
+
+/* A grid view lays out its cells itself, so it becomes a GtkGrid: merged
+   cells span their columns and rows, placements become alignments and
+   paddings margins, and rows with a baseline alignment line up their
+   views' baselines. A width or height that is set becomes the column's or
+   row's minimum, and views of equal widths or heights share a size group. */
+@interface NSGridCell (GTK4AdwaitaMerging)
+- (NSGridCell *)_headOfMergedCell;
+@end
+static NSGridCell *gridHead(NSGridCell *cell)
+{
+  return [cell respondsToSelector:@selector(_headOfMergedCell)]?[cell _headOfMergedCell]:cell;
+}
+static BOOL gridContent(NSGridView *grid,NSView *view)
+{ return view && view!=[NSGridCell emptyContentView] && view.superview==grid; }
+static NSGridCellPlacement gridXPlacement(NSGridView *grid,NSGridCell *cell)
+{
+  NSGridCellPlacement p=cell.xPlacement;
+  if(p==NSGridCellPlacementInherited) p=cell.column.xPlacement;
+  if(p==NSGridCellPlacementInherited) p=grid.xPlacement;
+  return p;
+}
+static NSGridCellPlacement gridYPlacement(NSGridView *grid,NSGridCell *cell)
+{
+  NSGridCellPlacement p=cell.yPlacement;
+  if(p==NSGridCellPlacementInherited) p=cell.row.yPlacement;
+  if(p==NSGridCellPlacementInherited) p=grid.yPlacement;
+  return p;
+}
+static NSGridRowAlignment gridRowAlignment(NSGridView *grid,NSGridCell *cell)
+{
+  NSGridRowAlignment a=cell.rowAlignment;
+  if(a==NSGridRowAlignmentInherited) a=cell.row.rowAlignment;
+  if(a==NSGridRowAlignmentInherited) a=grid.rowAlignment;
+  return a;
+}
+static GtkAlign gridAlign(NSGridCellPlacement p)
+{
+  if(p==NSGridCellPlacementTrailing) return GTK_ALIGN_END;
+  if(p==NSGridCellPlacementCenter) return GTK_ALIGN_CENTER;
+  if(p==NSGridCellPlacementFill) return GTK_ALIGN_FILL;
+  return GTK_ALIGN_START;
+}
+// GTK keeps equal sizes of two of the grid's views; other constraints
+// between them need AppKit's layout.
+static BOOL gridSizeConstraint(NSGridView *grid,NSLayoutConstraint *c)
+{
+  return c.secondItem && c.firstAttribute==c.secondAttribute
+    && (c.firstAttribute==NSLayoutAttributeWidth || c.firstAttribute==NSLayoutAttributeHeight)
+    && c.relation==NSLayoutRelationEqual && c.multiplier==1 && c.constant==0
+    && [c.firstItem isKindOfClass:[NSView class]] && [c.secondItem isKindOfClass:[NSView class]]
+    && [(NSView *)c.firstItem superview]==grid && [(NSView *)c.secondItem superview]==grid;
+}
+static BOOL plainGridView(NSView *view)
+{
+  if(![view isKindOfClass:[NSGridView class]]) return NO;
+  if(class_getMethodImplementation(view.class,@selector(drawRect:))!=class_getMethodImplementation([NSGridView class],@selector(drawRect:))
+     || class_getMethodImplementation(view.class,@selector(mouseDown:))!=class_getMethodImplementation([NSGridView class],@selector(mouseDown:)))
+    return NO;
+  for(NSLayoutConstraint *c in view.constraints) if(!gridSizeConstraint((NSGridView *)view,c)) return NO;
+  return YES;
+}
+static NSArray *gridStructure(NSGridView *grid)
+{
+  NSMutableArray *items=[NSMutableArray arrayWithObjects:@(grid.numberOfRows),@(grid.numberOfColumns),
+    @(grid.rowSpacing),@(grid.columnSpacing),@(grid.xPlacement),@(grid.yPlacement),@(grid.rowAlignment),nil];
+  for(NSInteger r=0;r<grid.numberOfRows;r++) {
+    NSGridRow *row=[grid rowAtIndex:r];
+    [items addObjectsFromArray:@[@(row.height),@(row.topPadding),@(row.bottomPadding),@(row.yPlacement),@(row.rowAlignment),@(row.isHidden)]];
+  }
+  for(NSInteger c=0;c<grid.numberOfColumns;c++) {
+    NSGridColumn *column=[grid columnAtIndex:c];
+    [items addObjectsFromArray:@[@(column.width),@(column.leadingPadding),@(column.trailingPadding),@(column.xPlacement),@(column.isHidden)]];
+  }
+  for(NSInteger r=0;r<grid.numberOfRows;r++) for(NSInteger c=0;c<grid.numberOfColumns;c++) {
+    NSGridCell *cell=[grid cellAtColumnIndex:c rowIndex:r];
+    [items addObjectsFromArray:@[[NSValue valueWithPointer:gridHead(cell)],[NSValue valueWithPointer:cell.contentView],
+      @(cell.xPlacement),@(cell.yPlacement),@(cell.rowAlignment)]];
+  }
+  for(NSLayoutConstraint *c in grid.constraints) [items addObject:[NSValue valueWithPointer:c]];
+  return items;
+}
+static void releaseSizeGroups(gpointer data) { g_slist_free_full(data,g_object_unref); }
 static BOOL containerView(NSView *view)
 {
   if ([view respondsToSelector:@selector(gtk4NativeWidget)]) return NO;
@@ -731,6 +814,7 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget);
 - (BOOL)relayoutChangedFrames;
 - (void)springs:(GSSpringsChild *)springs forChild:(NSView *)child ofView:(NSView *)view;
 - (GtkWidget *)arrangeStackChild:(NSView *)child widget:(GtkWidget *)nativeChild inStack:(NSStackView *)stack;
+- (GtkWidget *)buildGrid:(NSGridView *)grid;
 - (void)entryChanged:(GtkWidget *)widget;
 - (void)showSearchMenuForEntry:(GtkWidget *)entry;
 - (void)scrollChanged:(GtkWidget *)widget;
@@ -1294,6 +1378,7 @@ static NSArray *structure(NSView *view)
     return items;
   }
   if([view isKindOfClass:[NSBox class]]) return @[@([(NSBox *)view boxType]),@([(NSBox *)view borderType])];
+  if([view isKindOfClass:[NSGridView class]]) return gridStructure((NSGridView *)view);
   if([view isKindOfClass:[NSStackView class]]) {
     NSStackView *stack=(id)view; NSEdgeInsets insets=stack.edgeInsets;
     NSMutableArray *items=[NSMutableArray arrayWithObjects:@(stack.orientation),@(stack.alignment),
@@ -1471,6 +1556,11 @@ void GTK4AdwaitaEndSupportPass(void)
   if ([[view subviews] count] > 100) return NO;
   if ([view isKindOfClass:[NSSplitView class]]) {
     for (NSView *pane in view.subviews) if (!supportedOrIsland(pane)) return NO;
+    return YES;
+  }
+  if ([view isKindOfClass:[NSGridView class]]) {
+    if (!plainGridView(view)) return NO;
+    for (NSView *child in view.subviews) if (!supportedOrIsland(child)) return NO;
     return YES;
   }
   if ([view isKindOfClass:[NSScrollView class]]) {
@@ -1841,6 +1931,10 @@ void GTK4AdwaitaEndSupportPass(void)
     gtk_widget_add_controller(widget,GTK_EVENT_CONTROLLER(click));
     [self synchronizeTabBar:(GSTabBar *)view widget:widget];
   }
+  else if (plainGridView(view)) {
+    widget=[self buildGrid:(NSGridView *)view];
+    if (!widget) return NULL;
+  }
   else if (nativeStackView(view)) {
     NSStackView *stack=(id)view;
     NSEdgeInsets insets=stack.edgeInsets;
@@ -2188,6 +2282,80 @@ void GTK4AdwaitaEndSupportPass(void)
     [_widgets setObject:[NSValue valueWithPointer:viewport] forKey:view];
     widget=viewport;
   }
+  return widget;
+}
+- (GtkWidget *)buildGrid:(NSGridView *)grid
+{
+  GtkWidget *widget=gtk_grid_new();
+  NSInteger rows=grid.numberOfRows,columns=grid.numberOfColumns;
+  gtk_grid_set_row_spacing(GTK_GRID(widget),MAX(0,lround(grid.rowSpacing*_scale)));
+  gtk_grid_set_column_spacing(GTK_GRID(widget),MAX(0,lround(grid.columnSpacing*_scale)));
+  g_object_set_data(G_OBJECT(widget),"appkit-grid-view",GINT_TO_POINTER(1));
+  for (NSInteger r=0;r<rows;r++) for (NSInteger c=0;c<columns;c++) {
+    NSGridCell *cell=[grid cellAtColumnIndex:c rowIndex:r];
+    NSView *content=cell.contentView;
+    if (gridHead(cell)!=cell || !gridContent(grid,content)) continue;
+    NSInteger lastColumn=c,lastRow=r;
+    while (lastColumn+1<columns && gridHead([grid cellAtColumnIndex:lastColumn+1 rowIndex:r])==cell) lastColumn++;
+    while (lastRow+1<rows && gridHead([grid cellAtColumnIndex:c rowIndex:lastRow+1])==cell) lastRow++;
+    GtkWidget *child=[self build:content];
+    if (!child) { g_object_ref_sink(widget); g_object_unref(widget); return NULL; }
+    gtk_widget_set_halign(child,gridAlign(gridXPlacement(grid,cell)));
+    GtkAlign valign=gridAlign(gridYPlacement(grid,cell));
+#if GTK_CHECK_VERSION(4,12,0)
+    if (r==lastRow && gridRowAlignment(grid,cell)==NSGridRowAlignmentFirstBaseline) valign=GTK_ALIGN_BASELINE_FILL;
+    else if (r==lastRow && gridRowAlignment(grid,cell)==NSGridRowAlignmentLastBaseline) valign=GTK_ALIGN_BASELINE_FILL;
+#endif
+    gtk_widget_set_valign(child,valign);
+    gtk_widget_set_hexpand(child,FALSE);
+    gtk_widget_set_vexpand(child,FALSE);
+    gtk_widget_set_margin_start(child,MAX(0,lround([grid columnAtIndex:c].leadingPadding*_scale)));
+    gtk_widget_set_margin_end(child,MAX(0,lround([grid columnAtIndex:lastColumn].trailingPadding*_scale)));
+    gtk_widget_set_margin_top(child,MAX(0,lround([grid rowAtIndex:r].topPadding*_scale)));
+    gtk_widget_set_margin_bottom(child,MAX(0,lround([grid rowAtIndex:lastRow].bottomPadding*_scale)));
+    // A view's required width or height.
+    int width,height;
+    gtk_widget_get_size_request(child,&width,&height);
+    for (NSLayoutConstraint *constraint in content.constraints)
+      if (constraint.firstItem==content && !constraint.secondItem && constraint.priority>=1000
+          && constraint.relation==NSLayoutRelationEqual) {
+        if (constraint.firstAttribute==NSLayoutAttributeWidth) width=MAX(0,lround(constraint.constant*_scale));
+        if (constraint.firstAttribute==NSLayoutAttributeHeight) height=MAX(0,lround(constraint.constant*_scale));
+      }
+    gtk_widget_set_size_request(child,width,height);
+    gtk_grid_attach(GTK_GRID(widget),child,(int)c,(int)r,(int)(lastColumn-c+1),(int)(lastRow-r+1));
+  }
+  // A column's width or a row's height that is set holds it open, with an
+  // empty widget that overlaps a cell.
+  for (NSInteger c=0;c<columns;c++) {
+    NSGridColumn *column=[grid columnAtIndex:c];
+    if (column.width<=0) continue;
+    GtkWidget *strut=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,0);
+    gtk_widget_set_size_request(strut,lround((column.leadingPadding+column.width+column.trailingPadding)*_scale),0);
+    gtk_widget_set_valign(strut,GTK_ALIGN_START);
+    gtk_widget_set_can_target(strut,FALSE);
+    gtk_grid_attach(GTK_GRID(widget),strut,(int)c,0,1,1);
+  }
+  for (NSInteger r=0;r<rows;r++) {
+    NSGridRow *row=[grid rowAtIndex:r];
+    if (row.height<=0) continue;
+    GtkWidget *strut=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    gtk_widget_set_size_request(strut,0,lround((row.topPadding+row.height+row.bottomPadding)*_scale));
+    gtk_widget_set_halign(strut,GTK_ALIGN_START);
+    gtk_widget_set_can_target(strut,FALSE);
+    gtk_grid_attach(GTK_GRID(widget),strut,0,(int)r,1,1);
+  }
+  GSList *groups=NULL;
+  for (NSLayoutConstraint *constraint in grid.constraints) {
+    GtkWidget *first=[self widgetForView:constraint.firstItem],*second=[self widgetForView:constraint.secondItem];
+    if (!first || !second) continue;
+    GtkSizeGroup *group=gtk_size_group_new(constraint.firstAttribute==NSLayoutAttributeWidth
+      ?GTK_SIZE_GROUP_HORIZONTAL:GTK_SIZE_GROUP_VERTICAL);
+    gtk_size_group_add_widget(group,first);
+    gtk_size_group_add_widget(group,second);
+    groups=g_slist_prepend(groups,group);
+  }
+  g_object_set_data_full(G_OBJECT(widget),"appkit-grid-size-groups",groups,releaseSizeGroups);
   return widget;
 }
 // Compile a child's autoresizing mask: each edge is weight * container size
