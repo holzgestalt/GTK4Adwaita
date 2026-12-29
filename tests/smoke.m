@@ -72,6 +72,17 @@ static gboolean dismissAlert(gpointer data)
   return G_SOURCE_REMOVE;
 }
 
+static gboolean dontSave(gpointer data)
+{
+  AdwDialog *visible = adw_window_get_visible_dialog(ADW_WINDOW(data));
+  if (!visible) return G_SOURCE_CONTINUE;
+  NSCAssert(ADW_IS_ALERT_DIALOG(visible), @"alert sheets use Libadwaita");
+  GtkButton *button = findButton(GTK_WIDGET(visible), "Don’t Save");
+  NSCAssert(button != NULL, @"the alert sheet has the alert's buttons");
+  g_signal_emit_by_name(button, "clicked");
+  return G_SOURCE_REMOVE;
+}
+
 static void checkMenuLayout(NSWindow *window, GTK4AdwaitaWindowDecorationView *decoration)
 {
   NSMenuView *menuView = nil;
@@ -344,6 +355,18 @@ int main(void)
                buttons:alertButtons defaultButton:0 cancelButton:1 result:&choice],
               @"Libadwaita handles general alerts");
     NSCAssert(choice == 1, @"Closing the alert selected the AppKit cancel response");
+
+    // An alert shown as a sheet, as TextMate asks to save a document.
+    NSAlert *sheetAlert = [[NSAlert new] autorelease];
+    [sheetAlert setMessageText:@"Do you want to save the changes?"];
+    [sheetAlert setInformativeText:@"Your changes will be lost if you don’t save them."];
+    for (NSString *title in @[@"Save", @"Cancel", @"Don’t Save"]) [sheetAlert addButtonWithTitle:title];
+    __block NSModalResponse sheetResponse = 0;
+    g_timeout_add(10, dontSave, host);
+    [sheetAlert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+      sheetResponse = response;
+    }];
+    NSCAssert(sheetResponse == NSAlertThirdButtonReturn, @"the sheet's chosen button reached its handler");
 
     checkToolbarOverflow(window, decoration, target);
 
