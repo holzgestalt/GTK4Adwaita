@@ -76,7 +76,8 @@ int main(int argc, char **argv)
   NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,300,300)
     styleMask:NSTitledWindowMask|NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
   Files *files=[[Files new] autorelease];
-  files->names=@[@"docs", @"Makefile", @"notes.txt"];
+  // The rows come after the list is shown, as in TextMate's file browser.
+  files->names=@[];
   files->icon=[[[NSImage alloc] initWithSize:NSMakeSize(16,16)] autorelease];
   [files->icon lockFocus]; [[NSColor blueColor] set]; NSRectFill(NSMakeRect(0,0,16,16)); [files->icon unlockFocus];
 
@@ -91,6 +92,8 @@ int main(int argc, char **argv)
   [[window contentView] addSubview:scroll];
   [outline reloadData];
   [window makeKeyAndOrderFront:nil]; pump(1);
+  files->names=@[@"docs", @"Makefile", @"notes.txt"];
+  [outline reloadData]; pump(1);
 
   GtkWidget *list=findListView(GTK_WIDGET(GTK4AdwaitaHostForWindow(window)));
 
@@ -102,6 +105,19 @@ int main(int argc, char **argv)
   for (NSString *label in labels)
     CHECK(![label hasPrefix:@"file:"], @"no row shows its item's description");
   CHECK(images==3, @"each row shows its cell view's image");
+  // Without a header view the rows start at the top.
+  GtkWidget *rows=gtk_widget_get_last_child(list), *firstRow=gtk_widget_get_first_child(rows);
+  graphene_point_t top;
+  CHECK(firstRow && gtk_widget_compute_point(firstRow,list,&GRAPHENE_POINT_INIT(0,0),&top), @"the first row is placed");
+  printf("first row at %g, %dx%d\n",top.y,gtk_widget_get_width(firstRow),gtk_widget_get_height(firstRow));
+  CHECK(top.y<8, @"no header row above the first row");
+  CHECK(gtk_widget_get_height(firstRow)>10 && gtk_widget_get_width(firstRow)>100, @"the rows keep their size");
+  // The columns still follow the rows: a longer name widens the column.
+  files->names=@[@"docs", @"Makefile", @"notes.txt", @"a much longer file name than the others"];
+  [outline reloadData]; pump(1);
+  firstRow=gtk_widget_get_first_child(gtk_widget_get_last_child(list));
+  printf("after reload %dx%d\n",gtk_widget_get_width(firstRow),gtk_widget_get_height(firstRow));
+  CHECK(gtk_widget_get_height(firstRow)>10 && gtk_widget_get_width(firstRow)>100, @"reloaded rows keep their size");
 
   printf("outline tests passed\n");
   [window close];

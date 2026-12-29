@@ -98,6 +98,19 @@ static void updateTableDropFeedback(GTK4AdwaitaTable *peer)
     if (row->_bound) updateRowDropFeedback(peer, row);
 }
 
+static void installHeaderlessStyle(GdkDisplay *display)
+{
+  if (!display || g_object_get_data(G_OBJECT(display), "gnustep-table-headerless-style")) return;
+  GtkCssProvider *provider = gtk_css_provider_new();
+  gtk_css_provider_load_from_string(provider,
+    "columnview.gnustep-headerless > header,"
+    "columnview.gnustep-headerless > header > button"
+    " { min-height: 0; padding: 0; margin: 0; border: none; box-shadow: none; background: none; }");
+  gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(provider),
+    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  g_object_set_data_full(G_OBJECT(display), "gnustep-table-headerless-style", provider, g_object_unref);
+}
+
 static void installDropIndicatorStyle(GdkDisplay *display)
 {
   if (!display || g_object_get_data(G_OBJECT(display), "gnustep-table-drop-style")) return;
@@ -545,6 +558,18 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
       gtk_column_view_column_set_visible(native,![column isHidden]);
       gtk_column_view_append_column(GTK_COLUMN_VIEW(peer->_list),native);
       g_object_unref(native);
+    }
+    // Without a header view, as TextMate's file browser, the rows start at
+    // the top. GTK has no setting for it, and a hidden header row keeps the
+    // columns from updating their widths: empty the titles instead, and
+    // take the header row's padding and borders away.
+    GtkWidget *header = gtk_widget_get_first_child(peer->_list);
+    if (![table headerView] && header && header != gtk_widget_get_last_child(peer->_list)) {
+      installHeaderlessStyle(gdk_display_get_default());
+      gtk_widget_add_css_class(peer->_list, "gnustep-headerless");
+      for (GtkWidget *title = gtk_widget_get_first_child(header); title; title = gtk_widget_get_next_sibling(title))
+        for (GtkWidget *content = gtk_widget_get_first_child(title); content; content = gtk_widget_get_next_sibling(content))
+          gtk_widget_set_visible(content,FALSE);
     }
   } else {
   GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
