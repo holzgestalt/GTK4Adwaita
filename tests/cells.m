@@ -102,7 +102,8 @@ int main(int argc, char **argv)
 
   NSTableView *table=[[[NSTableView alloc] initWithFrame:NSZeroRect] autorelease];
   NSTableColumn *state=column(@"state",@"",YES,16), *name=column(@"name",@"Bundle",NO,140),
-    *link=column(@"link",@"",NO,16), *updated=column(@"updated",@"Updated",NO,90);
+    *link=column(@"link",@"",NO,16), *updated=column(@"updated",@"Updated",NO,90),
+    *summary=column(@"summary",@"Description",NO,140);
   NSButtonCell *check=[[[NSButtonCell alloc] init] autorelease];
   [check setButtonType:NSSwitchButton]; [check setAllowsMixedState:YES]; [check setTitle:@""];
   [state setDataCell:check];
@@ -115,12 +116,14 @@ int main(int argc, char **argv)
   NSTextFieldCell *date=[[[NSTextFieldCell alloc] initTextCell:@""] autorelease];
   [date setFormatter:formatter]; [date setAlignment:NSTextAlignmentRight];
   [updated setDataCell:date];
-  for (NSTableColumn *each in @[state, name, link, updated]) [table addTableColumn:each];
+  for (NSTableColumn *each in @[state, name, link, updated, summary]) [table addTableColumn:each];
+  [table setColumnAutoresizingStyle:NSTableViewLastColumnOnlyAutoresizingStyle];
   [table setDelegate:delegate];
   [table bind:NSContentBinding toObject:controller withKeyPath:@"arrangedObjects" options:nil];
   [state bind:NSValueBinding toObject:controller withKeyPath:@"arrangedObjects.state" options:nil];
   [name bind:NSValueBinding toObject:controller withKeyPath:@"arrangedObjects.name" options:nil];
   [updated bind:NSValueBinding toObject:controller withKeyPath:@"arrangedObjects.updated" options:nil];
+  [summary bind:NSValueBinding toObject:controller withKeyPath:@"arrangedObjects.name" options:nil];
 
   NSScrollView *scroll=[[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,500,300)] autorelease];
   [scroll setDocumentView:table]; [scroll setHasVerticalScroller:YES];
@@ -181,6 +184,22 @@ int main(int argc, char **argv)
   CHECK(gtk_widget_get_height(gtk_widget_get_parent(W(checks[0])))<=24, @"a check box fits the row");
   gtk_widget_activate(W(buttons[2])); pump(.5);
   CHECK(delegate->clickedRow==2, @"a button cell's action comes from the table with its clicked row");
+
+  // The columns fit the viewport, as AppKit's: the last one takes what the
+  // others leave, though GTK pads cells and widens narrow columns.
+  GtkWidget *scroller=gtk_widget_get_ancestor(list,GTK_TYPE_SCROLLED_WINDOW);
+  GtkAdjustment *horizontal=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(scroller));
+  printf("columns %g in %g\n",gtk_adjustment_get_upper(horizontal),gtk_adjustment_get_page_size(horizontal));
+  CHECK(gtk_adjustment_get_upper(horizontal)<=gtk_adjustment_get_page_size(horizontal)+.5,
+    @"the table does not scroll horizontally");
+  GListModel *columns=gtk_column_view_get_columns(GTK_COLUMN_VIEW(list));
+  GtkColumnViewColumn *last=g_list_model_get_item(columns,g_list_model_get_n_items(columns)-1);
+  CHECK(gtk_column_view_column_get_expand(last), @"the column AppKit resizes fills the table");
+  g_object_unref(last);
+  [window setContentSize:NSMakeSize(700,300)]; [scroll setFrameSize:NSMakeSize(700,300)]; pump(1);
+  printf("wider: columns %g in %g\n",gtk_adjustment_get_upper(horizontal),gtk_adjustment_get_page_size(horizontal));
+  CHECK(gtk_adjustment_get_upper(horizontal)<=gtk_adjustment_get_page_size(horizontal)+.5,
+    @"a wider table does not scroll horizontally either");
 
   printf("cells tests passed\n");
   [window close];

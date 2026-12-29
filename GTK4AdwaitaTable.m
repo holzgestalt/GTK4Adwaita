@@ -162,6 +162,25 @@ static void groupToggled(GtkButton *button, gpointer data)
   id item = [outline itemAtRow:gtk_list_item_get_position(row->_item)];
   if ([outline isItemExpanded:item]) [outline collapseItem:item]; else [outline expandItem:item];
 }
+/* Whether the column is the one that takes the change when the table
+   changes its width: the one AppKit resizes, or of several, the one it
+   resizes first. The others keep their AppKit widths. */
+static BOOL autoresizedColumn(NSTableView *table, NSTableColumn *column)
+{
+  NSMutableArray *visible = [NSMutableArray array], *resizing = [NSMutableArray array];
+  for (NSTableColumn *each in table.tableColumns) {
+    if ([each isHidden]) continue;
+    [visible addObject:each];
+    if ([each resizingMask] & NSTableColumnAutoresizingMask) [resizing addObject:each];
+  }
+  switch ([table columnAutoresizingStyle]) {
+    case NSTableViewNoColumnAutoresizing: return NO;
+    case NSTableViewFirstColumnOnlyAutoresizingStyle: return column == visible.firstObject;
+    case NSTableViewLastColumnOnlyAutoresizingStyle: return column == visible.lastObject;
+    case NSTableViewReverseSequentialColumnAutoresizingStyle: return column == resizing.firstObject;
+    default: return column == resizing.lastObject;
+  }
+}
 /* A table whose columns show cells: it has no cell view prototypes, and
    its delegate makes no views. */
 static BOOL cellBasedTable(NSTableView *table)
@@ -694,8 +713,13 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
       // A single-column list fills its viewport in both directions. An initial
       // AppKit column width must not become a permanent GTK allocation/minimum.
       BOOL fillsViewport = table.numberOfColumns == 1;
-      gtk_column_view_column_set_fixed_width(native,fillsViewport ? -1 : MAX(30,ceil(column.width*peer->_scale)));
-      gtk_column_view_column_set_expand(native,fillsViewport);
+      // The column that AppKit resizes with the table takes the width the
+      // others leave: from its AppKit width, which counts AppKit's spacing
+      // and not GTK's padding, the columns would overflow the viewport.
+      BOOL fills = !fillsViewport && autoresizedColumn(table,column);
+      gtk_column_view_column_set_fixed_width(native,fillsViewport ? -1
+        : fills ? MAX(30,ceil(MAX(column.minWidth,40)*peer->_scale)) : MAX(30,ceil(column.width*peer->_scale)));
+      gtk_column_view_column_set_expand(native,fillsViewport || fills);
       gtk_column_view_column_set_resizable(native,TRUE);
       gtk_column_view_column_set_visible(native,![column isHidden]);
       gtk_column_view_append_column(GTK_COLUMN_VIEW(peer->_list),native);
