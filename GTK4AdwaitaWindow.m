@@ -618,10 +618,36 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
       int minimum, natural;
       gtk_widget_measure(_nativeToolbarItems, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, NULL, NULL);
       GtkWidget *scroller = gtk_widget_get_ancestor(_nativeToolbarItems, GTK_TYPE_SCROLLED_WINDOW);
+      /* A segmented control has no entry in the overflow menu: the toolbar
+         asks for the width that shows the last one whole, and the window is
+         at least that wide. Buttons after it still overflow. */
+      int x = 0, segmentsEnd = 0, spacing = gtk_box_get_spacing(GTK_BOX(_nativeToolbarItems));
+      BOOL overflows = NO;
+      BOOL segments = NO;
+      for (NSToolbarItem *item in [toolbar items])
+        if ([[item view] isKindOfClass:[NSSegmentedControl class]]) segments = YES;
+      for (GtkWidget *child = gtk_widget_get_first_child(_nativeToolbarItems); child; child = gtk_widget_get_next_sibling(child)) {
+        // A button can go in the overflow menu, shown or not.
+        if (GTK_IS_BUTTON(child)) overflows = YES;
+        if (!segments || !gtk_widget_get_visible(child)) continue;
+        int childMinimum;
+        gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &childMinimum, NULL, NULL, NULL);
+        x += (x ? spacing : 0) + childMinimum;
+        NSToolbarItem *item = g_object_get_data(G_OBJECT(child), "appkit-toolbar-item");
+        NSString *identifier = [item itemIdentifier];
+        if ([[item view] isKindOfClass:[NSSegmentedControl class]]) segmentsEnd = x;
+        // The space after it too, to keep it centred between spaces.
+        else if (segmentsEnd && segmentsEnd == x - spacing - childMinimum
+            && ([identifier isEqual:NSToolbarFlexibleSpaceItemIdentifier] || [identifier isEqual:NSToolbarSpaceItemIdentifier]))
+          segmentsEnd = x;
+      }
+      int width;
+      gtk_widget_get_size_request(scroller, &width, NULL);
+      if (width != (segmentsEnd ?: -1)) gtk_widget_set_size_request(scroller, segmentsEnd ?: -1, -1);
       int available = gtk_widget_get_width(scroller);
       if (gtk_widget_get_visible(_toolbarOverflow))
         available += gtk_widget_get_width(_toolbarOverflow) + gtk_box_get_spacing(GTK_BOX(_nativeToolbar));
-      gtk_widget_set_visible(_toolbarOverflow, natural > available && gtk_widget_get_width(_header) > 0);
+      gtk_widget_set_visible(_toolbarOverflow, overflows && natural > available && gtk_widget_get_width(_header) > 0);
     }
     if (_toolbarOverflow) {
       GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(_toolbarOverflow)));
