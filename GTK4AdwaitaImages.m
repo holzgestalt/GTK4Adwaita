@@ -1,4 +1,5 @@
 #import "GTK4AdwaitaImages.h"
+#import <Foundation/Foundation.h>
 #import <Foundation/NSData.h>
 #import <AppKit/NSBitmapImageRep.h>
 #import <AppKit/NSGraphics.h>
@@ -186,4 +187,30 @@ void GTK4AdwaitaInstallTemplateImages(void)
     if(stream) g_object_unref(stream);
     g_object_unref(icon);
   }
+}
+
+/* The texture of an image, kept as long as the image. */
+@interface GTK4AdwaitaRowTexture : NSObject { @public GdkTexture *_texture; }
+@end
+@implementation GTK4AdwaitaRowTexture
+- (void)dealloc { if(_texture) g_object_unref(_texture); [super dealloc]; }
+@end
+GdkTexture *GTK4AdwaitaTextureForImage(NSImage *image)
+{
+  static NSMapTable *textures;
+  if (!image) return NULL;
+  if (!textures) textures=[[NSMapTable weakToStrongObjectsMapTable] retain];
+  GTK4AdwaitaRowTexture *entry=[textures objectForKey:image];
+  if (!entry) {
+    NSBitmapImageRep *rep=[NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
+    NSData *png=[rep representationUsingType:NSPNGFileType properties:@{}];
+    entry=[[GTK4AdwaitaRowTexture new] autorelease];
+    if (png) {
+      GBytes *bytes=g_bytes_new([png bytes],[png length]);
+      entry->_texture=gdk_texture_new_from_bytes(bytes,NULL);
+      g_bytes_unref(bytes);
+    }
+    [textures setObject:entry forKey:image];
+  }
+  return entry->_texture;
 }

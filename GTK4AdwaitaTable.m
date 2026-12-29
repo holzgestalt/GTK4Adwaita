@@ -391,31 +391,7 @@ static void updateOutlineRow(GTK4AdwaitaTable *peer,GTK4AdwaitaRow *row)
   peer->_synchronizing=synchronizing;
   gtk_widget_set_margin_start(row->_box,4+MAX(0,[outline levelForRow:index])*outline.indentationPerLevel*peer->_scale);
 }
-/* The texture of an image, kept as long as the image. */
-@interface GTK4AdwaitaRowTexture : NSObject { @public GdkTexture *_texture; }
-@end
-@implementation GTK4AdwaitaRowTexture
-- (void)dealloc { if(_texture) g_object_unref(_texture); [super dealloc]; }
-@end
-static GdkTexture *rowTexture(NSImage *image)
-{
-  static NSMapTable *textures;
-  if (!image) return NULL;
-  if (!textures) textures=[[NSMapTable weakToStrongObjectsMapTable] retain];
-  GTK4AdwaitaRowTexture *entry=[textures objectForKey:image];
-  if (!entry) {
-    NSBitmapImageRep *rep=[NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
-    NSData *png=[rep representationUsingType:NSPNGFileType properties:@{}];
-    entry=[[GTK4AdwaitaRowTexture new] autorelease];
-    if (png) {
-      GBytes *bytes=g_bytes_new([png bytes],[png length]);
-      entry->_texture=gdk_texture_new_from_bytes(bytes,NULL);
-      g_bytes_unref(bytes);
-    }
-    [textures setObject:entry forKey:image];
-  }
-  return entry->_texture;
-}
+static GdkTexture *rowTexture(NSImage *image) { return GTK4AdwaitaTextureForImage(image); }
 static void populateRow(GTK4AdwaitaTable *peer, GTK4AdwaitaRow *row)
 {
   GtkListItem *item = row->_item;
