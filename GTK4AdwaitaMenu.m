@@ -10,12 +10,14 @@
   GSimpleActionGroup *actions;
   NSMutableArray *items;
   NSMutableArray *submenuItems;
+  NSMutableArray *submenus;
   NSDictionary *selection;
   BOOL finishing;
   BOOL finished;
   guint submenuCount;
 }
 - (GMenu *)modelForMenu:(NSMenu *)menu;
+- (GMenuItem *)submenuItem:(NSMenuItem *)item label:(NSString *)label extra:(GMenu *)extra;
 - (GMenuItem *)nativeItem:(NSMenuItem *)item inMenu:(NSMenu *)menu;
 - (void)activateItemAtIndex:(NSUInteger)index;
 @end
@@ -62,9 +64,89 @@ static void nativeMenuActivated(GSimpleAction *action, GVariant *parameter, gpoi
   [(GTK4MenuSession *)data activateItemAtIndex:index];
 }
 
+// A submenu GTK shows. It is filled when it opens, as AppKit fills a menu:
+// a delegate that fills its menus, as TextMate's Bundles menu does, makes
+// new submenus each time, and filling them all up front would make every
+// menu of the tree, for each window, on each change of the main menu.
+@interface GTK4LazySubmenu : NSObject
+{
+@public
+  NSMenu *menu;
+  GMenu *model;
+  GMenu *extra;
+  NSArray *signature;
+  GTK4MenuSession *session;
+}
+@end
+@implementation GTK4LazySubmenu
+- (void)dealloc
+{
+  [menu release];
+  g_object_unref(model);
+  if (extra) g_object_unref(extra);
+  [signature release];
+  [super dealloc];
+}
+@end
+
+// What a menu shows at its own level: its submenus are filled apart, but a
+// new submenu has to get a model of its own.
+static NSArray *shallowSignature(NSMenu *menu)
+{
+  NSMutableArray *signature = [NSMutableArray array];
+  for (NSMenuItem *item in [menu itemArray]) {
+    BOOL hidden = [item respondsToSelector:@selector(isHidden)] && [(id)item isHidden];
+    [signature addObject:@[[item title] ?: @"", [item keyEquivalent] ?: @"",
+      @([item keyEquivalentModifierMask]), @([item state]), @(hidden), @([item isSeparatorItem]),
+      [item hasSubmenu] ? [NSValue valueWithNonretainedObject:[item submenu]] : [NSNull null]]];
+  }
+  return signature;
+}
+
+static void fillModel(GTK4MenuSession *session, GMenu *model, NSMenu *menu)
+{
+  GMenu *section = g_menu_new();
+  for (NSMenuItem *item in [menu itemArray]) {
+    if ([item respondsToSelector:@selector(isHidden)] && [(id)item isHidden]) continue;
+    if ([item isSeparatorItem]) {
+      if (g_menu_model_get_n_items(G_MENU_MODEL(section))) {
+        g_menu_append_section(model, NULL, G_MENU_MODEL(section));
+        g_object_unref(section);
+        section = g_menu_new();
+      }
+      continue;
+    }
+    GMenuItem *nativeItem = [session nativeItem:item inMenu:menu];
+    g_menu_append_item(section, nativeItem);
+    g_object_unref(nativeItem);
+  }
+  if (g_menu_model_get_n_items(G_MENU_MODEL(section)))
+    g_menu_append_section(model, NULL, G_MENU_MODEL(section));
+  g_object_unref(section);
+}
+
+static void fillSubmenu(GTK4LazySubmenu *submenu)
+{
+  NSMenu *menu = submenu->menu;
+  if ([[menu delegate] respondsToSelector:@selector(menuWillOpen:)])
+    [[menu delegate] menuWillOpen:menu];
+  [menu update];
+  NSArray *signature = shallowSignature(menu);
+  if (submenu->signature && [signature isEqual:submenu->signature]) return;
+  ASSIGN(submenu->signature, signature);
+  g_menu_remove_all(submenu->model);
+  fillModel(submenu->session, submenu->model, menu);
+  if (submenu->extra) g_menu_append_section(submenu->model, NULL, G_MENU_MODEL(submenu->extra));
+}
+
 static void nativeSubmenuState(GSimpleAction *action, GVariant *value, gpointer data)
 {
+  // GTK can ask for an open menu to open again.
+  GVariant *state = g_action_get_state(G_ACTION(action));
+  BOOL wasOpen = g_variant_get_boolean(state);
+  g_variant_unref(state);
   g_simple_action_set_state(action, value);
+  if (g_variant_get_boolean(value) && !wasOpen) fillSubmenu(data);
 }
 static gboolean nativeMenuShortcut(GtkWidget *widget, GVariant *arguments, gpointer data)
 {
@@ -91,6 +173,7 @@ static GdkModifierType modifiersForMask(NSUInteger mask)
   if (self) {
     items = [NSMutableArray new];
     submenuItems = [NSMutableArray new];
+    submenus = [NSMutableArray new];
     actions = g_simple_action_group_new();
   }
   return self;
@@ -100,6 +183,7 @@ static GdkModifierType modifiersForMask(NSUInteger mask)
   [selection release];
   [items release];
   [submenuItems release];
+  [submenus release];
   g_object_unref(actions);
   [super dealloc];
 }
@@ -115,19 +199,7 @@ static GdkModifierType modifiersForMask(NSUInteger mask)
   NSString *label = [[item title] stringByReplacingOccurrencesOfString:@"_" withString:@"__"];
   GMenuItem *nativeItem;
   if ([item hasSubmenu]) {
-    GMenu *submenu = [self modelForMenu:[item submenu]];
-    nativeItem = g_menu_item_new_submenu([label UTF8String], G_MENU_MODEL(submenu));
-    g_object_unref(submenu);
-    NSString *name = [NSString stringWithFormat:@"submenu%u", submenuCount++];
-    [submenuItems addObject:item];
-    NSString *detailed = [@"native." stringByAppendingString:name];
-    GSimpleAction *openAction = g_simple_action_new_stateful([name UTF8String], NULL,
-      g_variant_new_boolean(FALSE));
-    g_simple_action_set_enabled(openAction, [item isEnabled]);
-    g_signal_connect(openAction, "change-state", G_CALLBACK(nativeSubmenuState), NULL);
-    g_action_map_add_action(G_ACTION_MAP(actions), G_ACTION(openAction));
-    g_menu_item_set_attribute(nativeItem, "submenu-action", "s", [detailed UTF8String]);
-    g_object_unref(openAction);
+    nativeItem = [self submenuItem:item label:label extra:NULL];
   } else {
     NSUInteger index = [items count];
     NSString *name = [NSString stringWithFormat:@"item%lu", (unsigned long)index];
@@ -166,45 +238,39 @@ static GdkModifierType modifiersForMask(NSUInteger mask)
   }
   return nativeItem;
 }
+// A submenu item with an empty model, filled when GTK opens it: GTK sets
+// the state of its submenu-action then. Extra items go at its end.
+- (GMenuItem *)submenuItem:(NSMenuItem *)item label:(NSString *)label extra:(GMenu *)extra
+{
+  GTK4LazySubmenu *submenu = [[GTK4LazySubmenu new] autorelease];
+  submenu->menu = [[item submenu] retain];
+  submenu->model = g_menu_new();
+  submenu->extra = extra ? g_object_ref(extra) : NULL;
+  submenu->session = self;
+  [submenus addObject:submenu];
+  GMenuItem *nativeItem = g_menu_item_new_submenu([label UTF8String], G_MENU_MODEL(submenu->model));
+  if (extra) g_menu_append_section(submenu->model, NULL, G_MENU_MODEL(extra));
+  NSString *name = [NSString stringWithFormat:@"submenu%u", submenuCount++];
+  [submenuItems addObject:item];
+  NSString *detailed = [@"native." stringByAppendingString:name];
+  GSimpleAction *openAction = g_simple_action_new_stateful([name UTF8String], NULL,
+    g_variant_new_boolean(FALSE));
+  g_simple_action_set_enabled(openAction, [item isEnabled]);
+  g_signal_connect(openAction, "change-state", G_CALLBACK(nativeSubmenuState), submenu);
+  g_action_map_add_action(G_ACTION_MAP(actions), G_ACTION(openAction));
+  g_menu_item_set_attribute(nativeItem, "submenu-action", "s", [detailed UTF8String]);
+  g_object_unref(openAction);
+  return nativeItem;
+}
+// The menu's own items; its submenus are filled when they open.
 - (GMenu *)modelForMenu:(NSMenu *)menu
 {
   [menu update];
   GMenu *model = g_menu_new();
-  GMenu *section = g_menu_new();
-  for (NSMenuItem *item in [menu itemArray]) {
-    if ([item respondsToSelector:@selector(isHidden)] && [(id)item isHidden]) continue;
-    if ([item isSeparatorItem]) {
-      if (g_menu_model_get_n_items(G_MENU_MODEL(section))) {
-        g_menu_append_section(model, NULL, G_MENU_MODEL(section));
-        g_object_unref(section);
-        section = g_menu_new();
-      }
-      continue;
-    }
-    GMenuItem *nativeItem = [self nativeItem:item inMenu:menu];
-    g_menu_append_item(section, nativeItem);
-    g_object_unref(nativeItem);
-  }
-  if (g_menu_model_get_n_items(G_MENU_MODEL(section)))
-    g_menu_append_section(model, NULL, G_MENU_MODEL(section));
-  g_object_unref(section);
+  fillModel(self, model, menu);
   return model;
 }
 @end
-
-// What the GMenu model shows of a menu. Enabled states are left out: AppKit
-// validates those on every press, and the bar refreshes them in place.
-static NSArray *menuSignature(NSMenu *menu)
-{
-  NSMutableArray *signature = [NSMutableArray array];
-  for (NSMenuItem *item in [menu itemArray]) {
-    BOOL hidden = [item respondsToSelector:@selector(isHidden)] && [(id)item isHidden];
-    [signature addObject:@[[item title] ?: @"", [item keyEquivalent] ?: @"",
-      @([item keyEquivalentModifierMask]), @([item state]), @(hidden), @([item isSeparatorItem]),
-      [item hasSubmenu] ? menuSignature([item submenu]) : [NSNull null]]];
-  }
-  return signature;
-}
 
 static gboolean performMenuItem(gpointer data)
 {
@@ -223,6 +289,7 @@ GTK4_GUARDED_SOURCE(performMenuItem)
 {
 @public
   GtkWidget *bar;
+  NSMenu *shownMenu;
   NSArray *signature;
 }
 - (void)setMenu:(NSMenu *)menu;
@@ -256,23 +323,27 @@ static void mainMenuBarPressed(GtkGestureClick *gesture, int presses, double x, 
 {
   g_signal_handlers_disconnect_by_data(bar, self);
   g_object_unref(bar);
+  [shownMenu release];
   [signature release];
   [super dealloc];
 }
 - (void)setMenu:(NSMenu *)menu
 {
-  if ([menuSignature(menu) isEqual:signature]) return;
+  // The bar shows the menus of the top level; each is filled when it opens.
+  NSArray *wanted = shallowSignature(menu);
+  if (menu == shownMenu && [wanted isEqual:signature]) return;
   [items removeAllObjects];
   [submenuItems removeAllObjects];
+  [submenus removeAllObjects];
   submenuCount = 0;
   g_object_unref(actions);
   actions = g_simple_action_group_new();
   gtk_widget_insert_action_group(bar, "native", G_ACTION_GROUP(actions));
   GMenu *model = g_menu_new();
-  GMenu *firstSubmenu = NULL;
   // A GTK menu bar shows only submenus. AppKit's horizontal menu moves items
   // like Hide and Quit to the top level; list them at the end of the first menu.
   GMenu *plainItems = g_menu_new();
+  NSMenuItem *firstSubmenu = nil;
   for (NSMenuItem *item in [menu itemArray]) {
     if ([item respondsToSelector:@selector(isHidden)] && [(id)item isHidden]) continue;
     if ([item isSeparatorItem]) continue;
@@ -280,24 +351,25 @@ static void mainMenuBarPressed(GtkGestureClick *gesture, int presses, double x, 
       GMenuItem *nativeItem = [self nativeItem:item inMenu:menu];
       g_menu_append_item(plainItems, nativeItem);
       g_object_unref(nativeItem);
-      continue;
-    }
+    } else if (!firstSubmenu) firstSubmenu = item;
+  }
+  BOOL hasPlainItems = g_menu_model_get_n_items(G_MENU_MODEL(plainItems)) > 0;
+  for (NSMenuItem *item in [menu itemArray]) {
+    if ([item respondsToSelector:@selector(isHidden)] && [(id)item isHidden]) continue;
+    if ([item isSeparatorItem] || ![item hasSubmenu]) continue;
     NSString *label = [[item title] stringByReplacingOccurrencesOfString:@"_" withString:@"__"];
-    GMenu *submenu = [self modelForMenu:[item submenu]];
-    if (!firstSubmenu) firstSubmenu = g_object_ref(submenu);
-    g_menu_append_submenu(model, [label UTF8String], G_MENU_MODEL(submenu));
-    g_object_unref(submenu);
+    GMenuItem *nativeItem = [self submenuItem:item label:label
+      extra:item == firstSubmenu && hasPlainItems ? plainItems : NULL];
+    g_menu_append_item(model, nativeItem);
+    g_object_unref(nativeItem);
   }
-  if (g_menu_model_get_n_items(G_MENU_MODEL(plainItems))) {
-    if (firstSubmenu) g_menu_append_section(firstSubmenu, NULL, G_MENU_MODEL(plainItems));
-    else g_menu_append_submenu(model, [[[NSProcessInfo processInfo] processName] UTF8String], G_MENU_MODEL(plainItems));
-  }
-  if (firstSubmenu) g_object_unref(firstSubmenu);
+  if (hasPlainItems && !firstSubmenu)
+    g_menu_append_submenu(model, [[[NSProcessInfo processInfo] processName] UTF8String], G_MENU_MODEL(plainItems));
   g_object_unref(plainItems);
   gtk_popover_menu_bar_set_menu_model(GTK_POPOVER_MENU_BAR(bar), G_MENU_MODEL(model));
   g_object_unref(model);
-  // Building the model filled the menus delegates fill: keep what it shows.
-  [signature release]; signature = [menuSignature(menu) retain];
+  ASSIGN(shownMenu, menu);
+  ASSIGN(signature, wanted);
 }
 - (void)refreshEnabledStates
 {

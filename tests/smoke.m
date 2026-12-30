@@ -150,6 +150,8 @@ static void checkNativeMenuBar(NSWindow *window, GTK4AdwaitaWindowDecorationView
             && fabs(strip.size.width - body.size.width) < 1,
             @"the GTK menu bar covers AppKit's menu strip (GTK %.1f+%.1f, AppKit %.1f+%.1f)",
             strip.origin.y, strip.size.height, body.origin.y, NSHeight(menuView.frame) * scale);
+  // A menu's items are there once GTK has opened it.
+  NSCAssert(gtk_widget_activate_action(bar, "native.submenu0", NULL), @"GTK opens the first menu");
   target.selected = NO;
   NSCAssert(gtk_widget_activate_action(bar, "native.item0", NULL), @"GTK dispatched the menu bar action");
   for (int i = 0; i < 100 && !target.selected; i++) pumpEvents();
@@ -173,20 +175,26 @@ static void checkNativeMenuBar(NSWindow *window, GTK4AdwaitaWindowDecorationView
   for (int i = 0; i < 20; i++) pumpEvents();
   model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar));
   GMenuModel *first = g_menu_model_get_item_link(model, 0, G_MENU_LINK_SUBMENU);
+  NSCAssert(gtk_widget_activate_action(bar, "native.submenu0", NULL), @"GTK opens the first menu");
   NSCAssert(g_menu_model_get_n_items(model) == 1 && first && g_menu_model_get_n_items(first) == 2,
             @"Quit is a section at the end of the first menu");
+  GMenuModel *quitSection = g_menu_model_get_item_link(first, 1, G_MENU_LINK_SECTION);
+  char *quit = NULL;
+  NSCAssert(quitSection && g_menu_model_get_item_attribute(quitSection, 0, "action", "s", &quit), @"Quit has an action");
+  g_object_unref(quitSection);
   g_object_unref(first);
   target.selected = NO;
-  NSCAssert(gtk_widget_activate_action(bar, "native.item1", NULL), @"GTK dispatched Quit");
+  NSCAssert(gtk_widget_activate_action(bar, quit, NULL), @"GTK dispatched Quit");
+  g_free(quit);
   for (int i = 0; i < 100 && !target.selected; i++) pumpEvents();
   NSCAssert(target.selected, @"Quit reached the AppKit target");
   [menubar removeItemAtIndex:1];
   [[GSTheme theme] updateAllWindowsWithMenu:menubar];
   for (int i = 0; i < 20; i++) pumpEvents();
 
-  // Building the bar fills such a menu once. Neither the event loop nor a
-  // press on the bar, which refreshes enabled states, fills it again and
-  // rebuilds the bar under the menu that opens.
+  // Each menu is filled when GTK opens it, as AppKit fills a menu: building
+  // the bar fills none, so a delegate that makes new submenus each time, as
+  // TextMate's Bundles menu, makes them only for the menu that opens.
   SubmenuFiller *filler = [[SubmenuFiller new] autorelease];
   NSMenu *bundles = [[[NSMenu alloc] initWithTitle:@"Bundles"] autorelease];
   [bundles setDelegate:filler];
@@ -194,14 +202,36 @@ static void checkNativeMenuBar(NSWindow *window, GTK4AdwaitaWindowDecorationView
   [[GSTheme theme] updateAllWindowsWithMenu:menubar];
   for (int i = 0; i < 20; i++) pumpEvents();
   model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar));
-  int asked = filler->asked;
-  NSCAssert(asked > 0 && [bundles numberOfItems] == 1 && [[[bundles itemAtIndex:0] submenu] numberOfItems] == 1,
-            @"building the bar fills the menus delegates fill");
+  NSCAssert(filler->asked == 0 && [bundles numberOfItems] == 0, @"building the bar fills no menu (asked %d)", filler->asked);
   for (int i = 0; i < 20; i++) pumpEvents();
+  NSCAssert(gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar)) == model && filler->asked == 0,
+            @"the event loop keeps the bar and fills nothing");
+
+  // Open Bundles as a click does: GTK shows the bar item's popover.
+  GtkWidget *bundlesItem = NULL;
+  for (GtkWidget *child = gtk_widget_get_first_child(bar); child; child = gtk_widget_get_next_sibling(child))
+    bundlesItem = child;
+  NSCAssert(bundlesItem && g_signal_lookup("activate", G_OBJECT_TYPE(bundlesItem)), @"the bar has a Bundles item");
+  g_signal_emit_by_name(bundlesItem, "activate");
+  for (int i = 0; i < 20; i++) pumpEvents();
+  GMenuModel *opened = g_menu_model_get_item_link(model, 1, G_MENU_LINK_SUBMENU);
+  NSCAssert(filler->asked == 1 && [bundles numberOfItems] == 1 && opened && g_menu_model_get_n_items(opened) == 1,
+            @"opening Bundles fills it (asked %d, %d items)", filler->asked, opened ? g_menu_model_get_n_items(opened) : -1);
+  GMenuModel *section = g_menu_model_get_item_link(opened, 0, G_MENU_LINK_SECTION);
+  GMenuModel *c = section ? g_menu_model_get_item_link(section, 0, G_MENU_LINK_SUBMENU) : NULL;
+  NSCAssert(c && g_menu_model_get_n_items(c) == 0 && [[[bundles itemAtIndex:0] submenu] numberOfItems] == 0,
+            @"and not the submenus it made");
+  char *action = NULL;
+  NSCAssert(g_menu_model_get_item_attribute(section, 0, "submenu-action", "s", &action), @"C opens through an action");
+  NSCAssert(gtk_widget_activate_action(bar, action, NULL), @"GTK opens C");
+  g_free(action);
+  for (int i = 0; i < 20; i++) pumpEvents();
+  NSCAssert(filler->asked == 2 && g_menu_model_get_n_items(c) == 1, @"opening C fills it");
   [decoration->_mainMenuBar refreshEnabledStates];
   for (int i = 0; i < 20; i++) pumpEvents();
-  NSCAssert(gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar)) == model && filler->asked == asked,
-            @"a press keeps the bar's menus (asked %d, then %d)", asked, filler->asked);
+  NSCAssert(gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(bar)) == model && filler->asked == 2,
+            @"a press keeps the bar's menus (asked %d)", filler->asked);
+  g_object_unref(c); g_object_unref(section); g_object_unref(opened);
   [menubar removeItemAtIndex:1];
   [[GSTheme theme] updateAllWindowsWithMenu:menubar];
   for (int i = 0; i < 20; i++) pumpEvents();
