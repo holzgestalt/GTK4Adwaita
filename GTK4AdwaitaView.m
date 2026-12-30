@@ -874,6 +874,7 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget);
 - (void)tabBarAdd:(GtkWidget *)button;
 - (void)tabBar:(GtkWidget *)tabBar pressed:(GtkGesture *)gesture x:(double)x y:(double)y;
 - (void)reflectNativeGeometry;
+- (void)reflectHiddenGeometry:(NSView *)hidden;
 @end
 static void entryChanged(GtkEditable *editable, gpointer bridge) { [(GTK4AdwaitaView *)bridge entryChanged:GTK_WIDGET(editable)]; }
 /* GtkSearchEntry reports an emptied text at once, also between the steps
@@ -3406,6 +3407,7 @@ GTK4_GUARDED_SOURCE(tabBarResynchronize)
         : GTK4AdwaitaChildrenForView(parent);
       for(NSView *child in children) {
         GtkWidget *native=[self widgetForView:child]; graphene_rect_t rect;
+        if(native && !gtk_widget_get_visible(native)) { [self reflectHiddenGeometry:child]; continue; }
         if(!native || !gtk_widget_get_mapped(native) || gtk_widget_get_allocated_width(native)<=0
             || gtk_widget_get_allocated_height(native)<=0 || [child isKindOfClass:[NSTableView class]]) continue;
         if(![_paneScenes objectForKey:child]) [pending addObject:child];
@@ -3422,6 +3424,35 @@ GTK4_GUARDED_SOURCE(tabBarResynchronize)
       }
     }
   } @finally { _reflecting=NO; }
+}
+// AppKit lays out hidden views too, and apps read their frames before they
+// show them: a collapsing panel sizes itself to its hidden content. GTK does
+// not allocate hidden widgets, so give their descendants the height GTK
+// measures for their current width; the next frame after showing places them.
+- (void)reflectHiddenGeometry:(NSView *)hidden
+{
+  NSMutableArray *pending=[NSMutableArray arrayWithObject:hidden];
+  while(pending.count && !_invalidated) {
+    NSView *parent=[pending objectAtIndex:0]; [pending removeObjectAtIndex:0];
+    if(island(parent) || [parent isKindOfClass:[NSScrollView class]] || [parent isKindOfClass:[NSTableView class]]) continue;
+    for(NSView *child in GTK4AdwaitaChildrenForView(parent)) {
+      GtkWidget *native=[self widgetForView:child];
+      if(!native || !gtk_widget_get_visible(native)) continue;
+      [pending addObject:child];
+      NSValue *expected=g_object_get_data(G_OBJECT(native),"appkit-reflected-frame");
+      if(!expected) expected=g_object_get_data(G_OBJECT(native),"appkit-source-frame");
+      if(expected && !NSEqualRects(expected.rectValue,child.frame)) continue;
+      int width=(int)lround(NSWidth(child.frame)*_scale),height=0,minimum=0;
+      if(width<=0) continue;
+      // GTK measures a widget for no less than its minimum width.
+      gtk_widget_measure(native,GTK_ORIENTATION_HORIZONTAL,-1,&minimum,NULL,NULL,NULL);
+      gtk_widget_measure(native,GTK_ORIENTATION_VERTICAL,MAX(width,minimum),NULL,&height,NULL,NULL);
+      NSSize size=NSMakeSize(NSWidth(child.frame),height/_scale);
+      if(height>0 && fabs(NSHeight(child.frame)-size.height)>=0.5) [child setFrameSize:size];
+      rememberReflectedFrame(child);
+      g_object_set_data_full(G_OBJECT(native),"appkit-reflected-frame",[[NSValue valueWithRect:child.frame] retain],releaseObject);
+    }
+  }
 }
 - (void)stepperChanged:(GtkWidget *)widget
 {
