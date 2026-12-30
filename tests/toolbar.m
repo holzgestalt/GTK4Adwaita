@@ -104,6 +104,13 @@ int main(int argc, char **argv)
   CHECK(!g_strcmp0(gtk_window_get_title(GTK_WINDOW(toplevel)),"About TextMate"), @"the window keeps a hidden title");
   [window setTitleVisibility:NSWindowTitleVisible]; pump(.3);
   CHECK(adw_header_bar_get_show_title(header), @"the header shows the title again");
+  CHECK(!adw_header_bar_get_title_widget(header), @"a title shows as the header's own");
+  [window setTitle:@""]; pump(.3);
+  GtkWidget *empty=adw_header_bar_get_title_widget(header);
+  CHECK(ADW_IS_WINDOW_TITLE(empty) && !g_strcmp0(adw_window_title_get_title(ADW_WINDOW_TITLE(empty)),""),
+    @"an empty title shows empty, not the application's id");
+  [window setTitle:@"About TextMate"]; pump(.3);
+  CHECK(!adw_header_bar_get_title_widget(header), @"and a title shows again");
 
   printf("toolbar tests passed\n");
   [window close];

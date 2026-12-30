@@ -816,10 +816,11 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
   // A hidden title stays the window's, for window switchers.
   adw_header_bar_set_show_title(ADW_HEADER_BAR(_header), [window titleVisibility] != NSWindowTitleHidden);
   GtkWidget *title = NULL;
-  if ([subtitle length]) {
-    const char *windowTitle = gtk_window_get_title(GTK_WINDOW(_host));
-    title = adw_window_title_new(windowTitle ?: "", [subtitle UTF8String]);
-  }
+  const char *windowTitle = gtk_window_get_title(GTK_WINDOW(_host));
+  // A header without a title shows the application's id: an empty title
+  // stays empty, as on macOS.
+  if ([subtitle length] || !windowTitle || !*windowTitle)
+    title = adw_window_title_new(windowTitle ?: "", [subtitle length] ? [subtitle UTF8String] : NULL);
   adw_header_bar_set_title_widget(ADW_HEADER_BAR(_header), title);
 }
 - (void)setDocumentEdited:(BOOL)edited
