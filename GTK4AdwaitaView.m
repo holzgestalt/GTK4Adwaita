@@ -1096,6 +1096,33 @@ static GdkTexture *imageTexture(NSImage *image)
   return texture;
 }
 
+/* An image view's picture: the image drawn at its size, as AppKit draws it,
+   from the representation that fits, the @2x file for an icon shown at
+   twice its size. Its natural size is then the image view's intrinsic one. */
+static GdkTexture *pictureTexture(NSImage *image,CGFloat scale)
+{
+  if (!image) return NULL;
+  NSSize size=[image size];
+  NSInteger width=lround(size.width*scale),height=lround(size.height*scale);
+  if (width<1 || height<1 || width>4096 || height>4096) return imageTexture(image);
+  NSBitmapImageRep *rep=[[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height
+    bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+    bytesPerRow:0 bitsPerPixel:0] autorelease];
+  NSGraphicsContext *context=[NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+  if (!context) return imageTexture(image);
+  [NSGraphicsContext saveGraphicsState];
+  [NSGraphicsContext setCurrentContext:context];
+  [image drawInRect:NSMakeRect(0,0,width,height) fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
+  [context flushGraphics];
+  [NSGraphicsContext restoreGraphicsState];
+  NSData *png=[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+  if (!png) return imageTexture(image);
+  GBytes *bytes=g_bytes_new([png bytes],[png length]);
+  GdkTexture *texture=gdk_texture_new_from_bytes(bytes,NULL);
+  g_bytes_unref(bytes);
+  return texture;
+}
+
 // Deliver focus-out while the editor is still sensitive. GtkText inside a
 // composite widget otherwise misses that transition when its parent disables.
 static void controlSensitive(GtkWidget *widget,gboolean enabled)
@@ -2145,6 +2172,12 @@ void GTK4AdwaitaEndSupportPass(void)
       widget = gtk_picture_new();
       gtk_picture_set_can_shrink(GTK_PICTURE(widget), TRUE);
       gtk_picture_set_content_fit(GTK_PICTURE(widget), GTK_CONTENT_FIT_CONTAIN);
+      // The layout measures the picture before it is synchronized.
+      NSImage *image = [(NSImageView *)view image];
+      GdkTexture *texture = pictureTexture(image,_scale);
+      gtk_picture_set_paintable(GTK_PICTURE(widget), texture ? GDK_PAINTABLE(texture) : NULL);
+      if (texture) g_object_unref(texture);
+      g_object_set_data(G_OBJECT(widget), "appkit-image", image);
     }
   } else if ([view isKindOfClass:[NSPopUpButton class]]) {
     if(menuPopUp((NSPopUpButton *)view)) {
@@ -3188,7 +3221,7 @@ static BOOL springsContainer(NSView *view,GtkWidget *widget)
       }
       NSImage *image = [(NSImageView *)view image];
       if (g_object_get_data(G_OBJECT(widget), "appkit-image") != image) {
-        GdkTexture *texture = imageTexture(image);
+        GdkTexture *texture = pictureTexture(image,_scale);
         gtk_picture_set_paintable(GTK_PICTURE(widget), texture ? GDK_PAINTABLE(texture) : NULL);
         if (texture) g_object_unref(texture);
         g_object_set_data(G_OBJECT(widget), "appkit-image", image);
