@@ -48,6 +48,16 @@
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { return 0; }
 @end
 
+@interface MenuTarget : NSObject
+{
+@public
+  NSUInteger news;
+}
+@end
+@implementation MenuTarget
+- (void)newDocument:(id)sender { news++; }
+@end
+
 static void pump(double seconds)
 {
   NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
@@ -73,20 +83,28 @@ static GtkEventController *keyController(GtkWidget *widget)
   return found;
 }
 
-static void press(GtkWidget *widget, guint keyval)
+static void pressWith(GtkWidget *widget, guint keyval, GdkModifierType state)
 {
   GtkEventController *keys=keyController(widget);
   gboolean handled=FALSE;
-  g_signal_emit_by_name(keys,"key-pressed",keyval,(guint)0,(GdkModifierType)0,&handled);
-  g_signal_emit_by_name(keys,"key-released",keyval,(guint)0,(GdkModifierType)0);
+  g_signal_emit_by_name(keys,"key-pressed",keyval,(guint)0,state,&handled);
+  g_signal_emit_by_name(keys,"key-released",keyval,(guint)0,state);
   pump(.2);
 }
+static void press(GtkWidget *widget, guint keyval) { pressWith(widget, keyval, 0); }
 
 int main(int argc, char **argv)
 {
   NSAutoreleasePool *pool=[NSAutoreleasePool new];
   setvbuf(stdout,NULL,_IOLBF,0);
   [NSApplication sharedApplication];
+  MenuTarget *target=[[MenuTarget new] autorelease];
+  NSMenu *mainMenu=[[[NSMenu alloc] initWithTitle:@"Main"] autorelease];
+  NSMenu *fileMenu=[[[NSMenu alloc] initWithTitle:@"File"] autorelease];
+  NSMenuItem *newItem=[fileMenu addItemWithTitle:@"New" action:@selector(newDocument:) keyEquivalent:@"n"];
+  [newItem setTarget:target];
+  [[mainMenu addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:fileMenu];
+  [NSApp setMainMenu:mainMenu];
   NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,400,200)
     styleMask:NSTitledWindowMask|NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
   NSView *content=[window contentView];
@@ -132,6 +150,38 @@ int main(int argc, char **argv)
   pump(.2);
   CHECK(text->flagChanges==2 && !(text->lastFlags & NSShiftKeyMask), @"releasing it clears it");
   CHECK(text->keyDowns==before && text->commands.count==0, @"Shift alone types no key");
+
+  // Ctrl is the Command key: Ctrl+N is the menu's Command-N.
+  g_signal_emit_by_name(keys,"key-pressed",(guint)GDK_KEY_Control_L,(guint)37,(GdkModifierType)0,&handled);
+  pump(.2);
+  CHECK(text->flagChanges==3 && (text->lastFlags & NSCommandKeyMask) && !(text->lastFlags & NSControlKeyMask),
+    @"pressing Ctrl sets the Command flag");
+  pressWith(widget, GDK_KEY_n, GDK_CONTROL_MASK);
+  printf("Ctrl+N: %lu new, typed '%s'\n", (unsigned long)target->news, [text->typed UTF8String]);
+  CHECK(target->news==1, @"Ctrl+N runs the menu item for Command-N");
+  CHECK(![text->typed length], @"and types nothing");
+  g_signal_emit_by_name(keys,"key-released",(guint)GDK_KEY_Control_L,(guint)37,(GdkModifierType)GDK_CONTROL_MASK);
+  pump(.2);
+
+  // A Command key a native widget leaves goes to the menu as well.
+  GListModel *hostControllers=gtk_widget_observe_controllers(GTK_WIDGET(gtk_widget_get_root(widget)));
+  GtkEventController *bubbling=NULL;
+  for (guint i=0;i<g_list_model_get_n_items(hostControllers);i++) {
+    GtkEventController *controller=g_list_model_get_item(hostControllers,i);
+    if (GTK_IS_EVENT_CONTROLLER_KEY(controller) && gtk_event_controller_get_propagation_phase(controller)==GTK_PHASE_BUBBLE) bubbling=controller;
+    g_object_unref(controller);
+  }
+  g_object_unref(hostControllers);
+  CHECK(bubbling, @"the window takes the keys its widgets leave");
+  handled=FALSE;
+  g_signal_emit_by_name(bubbling,"key-pressed",(guint)GDK_KEY_n,(guint)57,(GdkModifierType)GDK_CONTROL_MASK,&handled);
+  CHECK(handled && target->news==2, @"Ctrl+N a native widget leaves runs the menu item");
+  handled=FALSE;
+  g_signal_emit_by_name(bubbling,"key-pressed",(guint)GDK_KEY_q,(guint)24,(GdkModifierType)GDK_CONTROL_MASK,&handled);
+  CHECK(!handled, @"a Command key no menu item has is left to GTK");
+  handled=FALSE;
+  g_signal_emit_by_name(bubbling,"key-pressed",(guint)GDK_KEY_n,(guint)57,(GdkModifierType)0,&handled);
+  CHECK(!handled && target->news==2, @"a key without Ctrl is left to GTK");
 
   CHECK(text->keyDowns>0 && text->currentMismatches==0, @"a view handles the event that is NSApp's current event");
 

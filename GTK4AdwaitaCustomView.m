@@ -177,12 +177,14 @@ static void gs_appkit_widget_class_init(GSAppKitWidgetClass *cls)
 static void gs_appkit_widget_init(GSAppKitWidget *widget)
 { gtk_widget_set_overflow(GTK_WIDGET(widget),GTK_OVERFLOW_HIDDEN); }
 
-static NSUInteger modifiers(GdkModifierType state)
+NSUInteger GTK4AdwaitaModifierFlags(GdkModifierType state)
 {
-  return ((state&GDK_SHIFT_MASK)?NSShiftKeyMask:0) | ((state&GDK_CONTROL_MASK)?NSControlKeyMask:0)
-    | ((state&GDK_ALT_MASK)?NSAlternateKeyMask:0) | ((state&(GDK_SUPER_MASK|GDK_META_MASK))?NSCommandKeyMask:0)
+  return ((state&GDK_SHIFT_MASK)?NSShiftKeyMask:0)
+    | ((state&GDK_ALT_MASK)?NSAlternateKeyMask:0)
+    | ((state&(GDK_CONTROL_MASK|GDK_SUPER_MASK|GDK_META_MASK|GDK_HYPER_MASK))?NSCommandKeyMask:0)
     | ((state&GDK_LOCK_MASK)?NSAlphaShiftKeyMask:0);
 }
+static NSUInteger modifiers(GdkModifierType state) { return GTK4AdwaitaModifierFlags(state); }
 static NSEventType pointerType(guint button,BOOL up,BOOL drag)
 {
   return button==1 ? (up?NSLeftMouseUp:drag?NSLeftMouseDragged:NSLeftMouseDown)
@@ -571,8 +573,8 @@ static NSUInteger modifierOfKey(guint keyval)
 {
   switch(keyval) {
     case GDK_KEY_Shift_L: case GDK_KEY_Shift_R: return NSShiftKeyMask;
-    case GDK_KEY_Control_L: case GDK_KEY_Control_R: return NSControlKeyMask;
     case GDK_KEY_Alt_L: case GDK_KEY_Alt_R: case GDK_KEY_ISO_Level3_Shift: return NSAlternateKeyMask;
+    case GDK_KEY_Control_L: case GDK_KEY_Control_R:
     case GDK_KEY_Meta_L: case GDK_KEY_Meta_R: case GDK_KEY_Super_L: case GDK_KEY_Super_R:
     case GDK_KEY_Hyper_L: case GDK_KEY_Hyper_R: return NSCommandKeyMask;
     case GDK_KEY_Caps_Lock: return NSAlphaShiftKeyMask;
@@ -649,7 +651,15 @@ static NSUInteger modifierOfKey(guint keyval)
   // As -sendEvent: does: views read [NSApp currentEvent] while they handle
   // it, as TextMate does to scroll while a selection is dragged.
   GSSetCurrentEvent(event);
-  @try { [source performSelector:NSSelectorFromString(request[1]) withObject:event]; }
+  @try {
+    // As -[NSApplication sendEvent:] does, a key down is a key equivalent
+    // first: Ctrl+N is the menu's New, not an n typed.
+    if ([event type]==NSKeyDown
+        && ([[NSApp keyWindow] performKeyEquivalent:event]
+            || [[NSApp mainMenu] performKeyEquivalent:event]
+            || [[NSApp servicesMenu] performKeyEquivalent:event])) return;
+    [source performSelector:NSSelectorFromString(request[1]) withObject:event];
+  }
   @finally { GSSetNativeEventSource(previous); dispatching=NO; [self release]; }
 }
 - (NSEvent *)nativeEventMatchingMask:(NSUInteger)mask dequeue:(BOOL)dequeue

@@ -3,6 +3,11 @@
 /* Custom AppKit drawing lives inside a GTK scene node. No child X window. */
 BOOL GTK4AdwaitaCanWrapView(NSView *view);
 GtkWidget *GTK4AdwaitaCustomViewNew(NSView *view, CGFloat scale);
+/* AppKit's modifier flags for GDK's. Ctrl is the Command key, as in GNOME
+ * applications, GNUstep's Wayland backend and the theme's menus, which show
+ * a Command key equivalent as Ctrl: Ctrl+N is a menu's Command-N. Super is
+ * one as well, for a Mac keyboard's Command key. */
+NSUInteger GTK4AdwaitaModifierFlags(GdkModifierType state);
 BOOL GTK4AdwaitaIsCustomView(GtkWidget *widget);
 /* A view a scene can't show natively, and its subviews, drawn by AppKit. Its
  * input goes through AppKit's event queue, which hit-tests its subviews. */

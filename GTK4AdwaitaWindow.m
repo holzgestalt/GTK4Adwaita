@@ -306,6 +306,27 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
     ? gtk_widget_activate(button) : FALSE;
 }
 
+/* A Command key a native widget with the focus leaves, as Ctrl+N in a
+   search field, is a key equivalent, as AppKit makes every key down first.
+   Views AppKit draws take their keys themselves. */
+static gboolean keyEquivalentKey(GtkEventControllerKey *controller, guint keyval,
+  guint keycode, GdkModifierType state, gpointer data)
+{
+  GTK4AdwaitaWindowDecorationView *view = data;
+  NSWindow *window = [view window];
+  NSUInteger flags = GTK4AdwaitaModifierFlags(state) & ~NSAlphaShiftKeyMask;
+  gunichar ch = gdk_keyval_to_unicode(keyval);
+  if (!window || !(flags & NSCommandKeyMask) || !ch) return FALSE;
+  char utf8[8] = {0}; g_unichar_to_utf8(ch, utf8);
+  NSString *text = [NSString stringWithUTF8String:utf8];
+  NSEvent *event = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:flags
+    timestamp:g_get_monotonic_time() / 1e6 windowNumber:[window windowNumber] context:nil
+    characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:keycode];
+  return [window performKeyEquivalent:event]
+    || [[NSApp mainMenu] performKeyEquivalent:event]
+    || [[NSApp servicesMenu] performKeyEquivalent:event];
+}
+
 @implementation GTK4AdwaitaWindowDecorationView
 + (void)offsets:(float *)l :(float *)r :(float *)t :(float *)b forStyleMask:(NSUInteger)style
 {
@@ -392,6 +413,9 @@ static gboolean controlDefaultKey(GtkEventControllerKey *controller, guint keyva
     gtk_event_controller_set_propagation_phase(defaultKeys, GTK_PHASE_CAPTURE);
     g_signal_connect(defaultKeys, "key-pressed", G_CALLBACK(controlDefaultKey), self);
     gtk_widget_add_controller(_host, defaultKeys);
+    GtkEventController *equivalentKeys = gtk_event_controller_key_new();
+    g_signal_connect(equivalentKeys, "key-pressed", G_CALLBACK(keyEquivalentKey), self);
+    gtk_widget_add_controller(_host, equivalentKeys);
     g_signal_connect(_host, "close-request", G_CALLBACK(hostClose), self);
     g_signal_connect(_host, "notify::is-active", G_CALLBACK(hostActive), self);
   }

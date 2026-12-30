@@ -4,6 +4,7 @@
 #include <string.h>
 #import "GTK4AdwaitaGuard.h"
 #import "GTK4AdwaitaImages.h"
+#import "GTK4AdwaitaCustomView.h"
 
 @interface NSTableView (GTK4AdwaitaTablePrivate)
 - (id)_prototypeCellViewFromTableColumn:(NSTableColumn *)column;
@@ -602,8 +603,7 @@ static gboolean nativeKeyPressed(GtkEventControllerKey *controller, guint keyval
   [peer becomeFirstResponder];
   char utf8[8] = {0}; g_unichar_to_utf8(ch, utf8);
   NSString *text = [NSString stringWithUTF8String:utf8];
-  NSUInteger flags = ((state & (GDK_CONTROL_MASK | GDK_SUPER_MASK | GDK_META_MASK)) ? NSCommandKeyMask : 0)
-    | ((state & GDK_ALT_MASK) ? NSAlternateKeyMask : 0) | ((state & GDK_SHIFT_MASK) ? NSShiftKeyMask : 0);
+  NSUInteger flags = GTK4AdwaitaModifierFlags(state) & ~NSAlphaShiftKeyMask;
   NSEvent *event = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:flags
     timestamp:g_get_monotonic_time() / 1e6 windowNumber:[window windowNumber] context:nil
     characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];

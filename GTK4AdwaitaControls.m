@@ -163,10 +163,7 @@ static gboolean controlScroll(GtkEventControllerScroll *controller, double dx, d
   NSWindow *window = [view window];
   if (!scroll || !window) return FALSE;
   GdkModifierType state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
-  NSUInteger modifiers = 0;
-  if (state & GDK_SHIFT_MASK) modifiers |= NSShiftKeyMask;
-  if (state & GDK_ALT_MASK) modifiers |= NSAlternateKeyMask;
-  if (state & GDK_CONTROL_MASK) modifiers |= NSControlKeyMask;
+  NSUInteger modifiers = GTK4AdwaitaModifierFlags(state) & ~NSAlphaShiftKeyMask;
   if (gtk_event_controller_scroll_get_unit(controller) == GDK_SCROLL_UNIT_SURFACE) {
     GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
     CGFloat factor = [window userSpaceScaleFactor] / MAX(1, gtk_widget_get_scale_factor(widget));
