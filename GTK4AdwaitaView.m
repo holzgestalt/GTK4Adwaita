@@ -2300,7 +2300,10 @@ void GTK4AdwaitaEndSupportPass(void)
     BOOL stack=g_object_get_data(G_OBJECT(widget),"appkit-native-stack")!=NULL;
     BOOL stackView=g_object_get_data(G_OBJECT(widget),"appkit-stack-view")!=NULL;
     CGFloat previousEnd=0;
-    if (customView(view) && !stack && !stackView) gtk_widget_set_layout_manager(widget,GTK4AdwaitaAutoLayoutNew());
+    // A custom view without subviews measures itself, at its intrinsic size.
+    BOOL measuresItself=customView(view) && ![GTK4AdwaitaChildrenForView(view) count];
+    if (customView(view) && !stack && !stackView && !measuresItself)
+      gtk_widget_set_layout_manager(widget,GTK4AdwaitaAutoLayoutNew());
     for (NSView *child in GTK4AdwaitaChildrenForView(view)) {
       GtkWidget *nativeChild = [self build:child];
       if (!nativeChild) { g_object_ref_sink(widget); g_object_unref(widget); return NULL; }
@@ -2343,7 +2346,7 @@ void GTK4AdwaitaEndSupportPass(void)
         gtk_box_append(GTK_BOX(widget),nativeChild);
       } else gtk_widget_set_parent(nativeChild, widget);
     }
-    if(!stack && !stackView) {
+    if(!stack && !stackView && !measuresItself) {
       if(springsContainer(view,widget)) [self configureSpringsLayout:view];
       else [self configureNativeLayout:view];
     }

@@ -3,9 +3,10 @@
 
 /* Clicks in the rows of a native list reach AppKit, as TextMate's Go to
    File close buttons need: the views a row shows are the delegate's, not
-   in the table or the window. A button GTK shows sends its action, a button
-   that draws itself, an island AppKit draws, gets the click, and both find
-   their row with -rowForView:. */
+   in the table or the window. A button GTK shows sends its action; a button
+   that draws itself or tracks the mouse itself, which AppKit draws, and an
+   island get the click at their size; and all find their row with
+   -rowForView:. */
 
 #define CHECK(value, message) NSCAssert((value), (message))
 
@@ -16,11 +17,19 @@
 - (void)drawRect:(NSRect)rect { [[NSColor redColor] set]; NSRectFill([self bounds]); }
 @end
 
+// A button that tracks the mouse itself, as TextMate's rollover close
+// button: AppKit draws it, at the size of its image.
+@interface RolloverButton : NSButton
+@end
+@implementation RolloverButton
+- (void)mouseDown:(NSEvent *)event { [super mouseDown:event]; }
+@end
+
 @interface Delegate : NSObject <NSTableViewDelegate, NSTableViewDataSource>
 {
 @public
   NSTableView *table;
-  NSInteger openedRow, closedRow, menuRow;
+  NSInteger openedRow, closedRow, menuRow, rolloverRow;
 }
 @end
 @implementation Delegate
@@ -39,9 +48,15 @@
     // its clicks.
     NSButton *more=[NSButton buttonWithTitle:@"More" target:self action:@selector(more:)];
     more.menu=[[[NSMenu alloc] initWithTitle:@""] autorelease];
-    for (NSView *view in @[title,open,close,more]) { view.translatesAutoresizingMaskIntoConstraints=NO; [cell addSubview:view]; }
-    NSDictionary *views=@{@"title":title,@"open":open,@"close":close,@"more":more};
-    [cell addConstraints:[NSLayoutConstraint constraintsWithVisualFormat:@"H:|-(4)-[title]-(>=8)-[more]-(8)-[open]-(8)-[close(16)]-(4)-|"
+    RolloverButton *rollover=[[[RolloverButton alloc] initWithFrame:NSZeroRect] autorelease];
+    rollover.buttonType=NSButtonTypeMomentaryChange; rollover.bordered=NO; rollover.title=@"";
+    NSImage *image=[[[NSImage alloc] initWithSize:NSMakeSize(16,16)] autorelease];
+    [image lockFocus]; [[NSColor blackColor] set]; NSRectFill(NSMakeRect(4,4,8,8)); [image unlockFocus];
+    rollover.image=image; rollover.imagePosition=NSImageOnly;
+    rollover.target=self; rollover.action=@selector(rollover:);
+    for (NSView *view in @[title,open,close,more,rollover]) { view.translatesAutoresizingMaskIntoConstraints=NO; [cell addSubview:view]; }
+    NSDictionary *views=@{@"title":title,@"open":open,@"close":close,@"more":more,@"rollover":rollover};
+    [cell addConstraints:[NSLayoutConstraint constraintsWithVisualFormat:@"H:|-(4)-[title]-(>=8)-[more]-(8)-[open]-(8)-[close(16)]-(4)-[rollover(==16)]-(4)-|"
       options:NSLayoutFormatAlignAllCenterY metrics:nil views:views]];
     [close.heightAnchor constraintEqualToConstant:16].active=YES;
     [title.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor].active=YES;
@@ -53,6 +68,7 @@
 - (void)open:(id)sender { openedRow=[table rowForView:sender]; }
 - (void)close:(id)sender { closedRow=[table rowForView:sender]; }
 - (void)more:(id)sender { menuRow=[table rowForView:sender]; }
+- (void)rollover:(id)sender { rolloverRow=[table rowForView:sender]; }
 @end
 
 static void pump(double seconds)
@@ -100,7 +116,7 @@ int main(int argc, char **argv)
   NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,320,400)
     styleMask:NSTitledWindowMask|NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
   Delegate *delegate=[[Delegate new] autorelease];
-  delegate->openedRow=delegate->closedRow=delegate->menuRow=-2;
+  delegate->openedRow=delegate->closedRow=delegate->menuRow=delegate->rolloverRow=-2;
   NSTableView *table=[[[NSTableView alloc] initWithFrame:NSZeroRect] autorelease];
   delegate->table=table;
   [table addTableColumn:[[[NSTableColumn alloc] initWithIdentifier:@"name"] autorelease]];
@@ -162,6 +178,20 @@ int main(int argc, char **argv)
   pump(.5);
   printf("more: row %ld\n",(long)delegate->menuRow);
   CHECK(delegate->menuRow==7, @"a click on an island in a row reaches its view, and its action finds its row");
+
+  row=rowShowing(list,@"Item 8");
+  GtkWidget *rollover=find(row,^BOOL(GtkWidget *w){
+    return !strcmp(G_OBJECT_TYPE_NAME(w),"GSAppKitWidget")
+      && [(id)g_object_get_data(G_OBJECT(w),"appkit-view") isKindOfClass:[RolloverButton class]];
+  });
+  CHECK(rollover!=NULL, @"a button that tracks the mouse itself is drawn by AppKit");
+  printf("rollover %dx%d\n",gtk_widget_get_width(rollover),gtk_widget_get_height(rollover));
+  CHECK(gtk_widget_get_width(rollover)==16 && gtk_widget_get_height(rollover)==16, @"an AppKit-drawn button in a row is as large as its image");
+  drawing=((AppKitWidget *)rollover)->drawing;
+  [drawing mouse:NSLeftMouseDown x:8 y:8 controller:controller];
+  [drawing mouse:NSLeftMouseUp x:8 y:8 controller:controller];
+  pump(.5);
+  CHECK(delegate->rolloverRow==8, @"a click on it reaches it");
 
   printf("row clicks tests passed\n");
   [window close];
