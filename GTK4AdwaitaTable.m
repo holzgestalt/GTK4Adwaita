@@ -699,7 +699,17 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
   GTK4AdwaitaWindowDecorationView *host = (id)decoration;
   if (!host->_host || !host->_nativeContent) return nil;
   NSDictionary *prototypes = [table valueForKey:@"_registeredViews"];
-  BOOL columnView = [table headerView] != nil || table.numberOfColumns != 1 || !prototypes.count;
+  // A table without a header whose delegate makes its cell views in code, as
+  // TextMate's choosers do, lists those views as rows, as one with prototypes.
+  NSView *made = nil;
+  BOOL delegateRows = !prototypes.count && ![table headerView] && table.numberOfColumns == 1
+    && ![table isKindOfClass:NSOutlineView.class]
+    && [[table delegate] respondsToSelector:@selector(tableView:viewForTableColumn:row:)];
+  if (delegateRows && [table numberOfRows]) {
+    made = [[table delegate] tableView:table viewForTableColumn:table.tableColumns.firstObject row:0];
+    if (!made || ![GTK4AdwaitaView supportsView:made]) return nil;
+  }
+  BOOL columnView = !delegateRows && ([table headerView] != nil || table.numberOfColumns != 1 || !prototypes.count);
   if (columnView) {
     for (NSTableColumn *column in table.tableColumns)
       if ([column isEditable] && columnKind(table,column) != GTK4AdwaitaColumnSwitch
@@ -717,6 +727,7 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
   if (!columnView)
     for (NSView *prototype in prototypes.allValues)
       if (!GTK4AdwaitaIsStandardTableCell(prototype)) peer->_standardRows = NO;
+  if (made && !GTK4AdwaitaIsStandardTableCell(made)) peer->_standardRows = NO;
   peer->_scale = [window userSpaceScaleFactor] / MAX(1, gtk_widget_get_scale_factor(host->_host));
   peer->_rows = [[NSHashTable weakObjectsHashTable] retain];
   peer->_model = g_list_store_new(G_TYPE_OBJECT);
@@ -845,8 +856,13 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
     if ([delegate respondsToSelector:@selector(tableView:viewForTableColumn:row:)])
       view = [delegate tableView:_table viewForTableColumn:column row:row];
   }
+  // As AppKit, a cell view gets the row's value only from the data source or
+  // the content binding: one the delegate made and filled keeps its own.
+  BOOL provided = !view || [[_table dataSource] respondsToSelector:@selector(tableView:objectValueForTableColumn:row:)]
+    || [[_table dataSource] respondsToSelector:@selector(outlineView:objectValueForTableColumn:byItem:)]
+    || [_table infoForBinding:NSContentBinding] || [_table isKindOfClass:[NSOutlineView class]];
   if (!view) view = [_table _prototypeCellViewFromTableColumn:column];
-  if ([view isKindOfClass:[NSTableCellView class]]) [(NSTableCellView *)view setObjectValue:value];
+  if (provided && [view isKindOfClass:[NSTableCellView class]]) [(NSTableCellView *)view setObjectValue:value];
   return view;
 }
 /* Starts the edit the table asked for once the row's label is on screen:
