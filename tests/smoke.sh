@@ -24,7 +24,7 @@ env -u DISPLAY GDK_BACKEND=wayland G_DEBUG=fatal-criticals \
   "${theme_libs[@]}" "${link_flags[@]}" "${gui_libs[@]}" -o "$build_dir/stack-search"
 env -u DISPLAY GDK_BACKEND=wayland G_DEBUG=fatal-criticals \
   timeout 15s "$build_dir/stack-search" -GSBackend wayland
-for test in resize islands layout cross layers popups keys tabbar outline bars grid panes cells editing toolbar browser; do
+for test in resize islands layout cross layers popups keys tabbar outline bars grid panes cells editing toolbar browser baselines; do
   "${OBJC:-clang}" "${objc_flags[@]}" "${gtk_flags[@]}" -I. "tests/$test.m" \
     "${theme_libs[@]}" "${link_flags[@]}" "${gui_libs[@]}" -o "$build_dir/$test"
   env -u DISPLAY GDK_BACKEND=wayland G_DEBUG=fatal-criticals \

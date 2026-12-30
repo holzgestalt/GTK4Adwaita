@@ -305,6 +305,19 @@ static GtkConstraintAttribute attribute(NSLayoutAttribute attr)
   }
 }
 
+static GtkWidget *firstShownLabel(GtkWidget *widget)
+{
+  if (GTK_IS_LABEL(widget)) return widget;
+  for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+    // A drop down's label for its selection may not be made yet: the label
+    // it shows when it has none is in the same font.
+    if (!gtk_widget_get_visible(child) || GTK_IS_POPOVER(child)) continue;
+    GtkWidget *label = firstShownLabel(child);
+    if (label) return label;
+  }
+  return NULL;
+}
+
 static double nativeBaselineOffset(GtkWidget *widget, GtkConstraintAttribute *anchor)
 {
   *anchor = GTK_CONSTRAINT_ATTRIBUTE_TOP;
@@ -330,6 +343,17 @@ static double nativeBaselineOffset(GtkWidget *widget, GtkConstraintAttribute *an
       g_object_unref(layout);
       *anchor = GTK_CONSTRAINT_ATTRIBUTE_CENTER_Y;
       return offset;
+    }
+  }
+  // Buttons, menu buttons and drop downs don't either: they centre their
+  // content, and its text is the baseline.
+  GtkWidget *label = firstShownLabel(widget);
+  if (label) {
+    int height = 0, labelBaseline = -1;
+    gtk_widget_measure(label,GTK_ORIENTATION_VERTICAL,-1,NULL,&height,NULL,&labelBaseline);
+    if (labelBaseline >= 0) {
+      *anchor = GTK_CONSTRAINT_ATTRIBUTE_CENTER_Y;
+      return labelBaseline - height/2.0;
     }
   }
   return 0;
