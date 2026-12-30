@@ -1363,8 +1363,10 @@ static void documentStructureInternal(NSView *view,NSMutableArray *signature,BOO
   [signature addObject:@[[NSValue valueWithPointer:view],[NSValue valueWithRect:root||!frames?NSZeroRect:frame],
     @(view.isFlipped),@(view.translatesAutoresizingMaskIntoConstraints),@(root?0:view.autoresizingMask)]];
   // An island's subviews are AppKit's: a field editor coming and going in
-  // it changes nothing in the scene.
+  // it changes nothing in the scene. So are a table's: the rows of a
+  // view-based one come and go as it scrolls.
   if(island(view)) { [signature addObject:@"island"]; return; }
+  if(drawingLeaf(view)) { [signature addObject:@"leaf"]; return; }
   [signature addObject:structure(view)];
   // A GtkBox arranges a native stack view's views itself; other stack views
   // lay out the constraints gui's stack view makes, which it makes again when
