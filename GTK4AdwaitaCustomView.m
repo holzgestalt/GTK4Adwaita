@@ -26,12 +26,15 @@
   // subviews, whose input goes through AppKit's event queue as the window
   // content's does, so that AppKit hit-tests it.
   BOOL island;
+  // The view of an island a mouse down hit, which gets the drags and the up.
+  NSView *tracked;
   NSSize preferredSize;
   NSSize minimumSize;
   NSSize lastPlacement;
   CGFloat baseline;
 }
 - (void)snapshot:(GtkSnapshot *)snapshot;
+- (BOOL)queuesEvents;
 - (void)deliver:(NSArray *)request;
 - (void)mouse:(NSEventType)type x:(double)x y:(double)y controller:(GtkEventController *)controller;
 - (void)key:(guint)keyval code:(guint)code state:(GdkModifierType)state up:(BOOL)up;
@@ -273,7 +276,8 @@ static void commit(GtkIMContext *input,const char *text,gpointer data)
 static gboolean windowScrolled(GtkEventControllerScroll *controller,double dx,double dy,gpointer data)
 {
   GTK4CustomDrawing *drawing=data;
-  if(!drawing->source) return FALSE;
+  // An island in a native list's row scrolls the list, which GTK does.
+  if(!drawing->source || (drawing->island && !drawing->source.window)) return FALSE;
   GdkEvent *event=gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
   double x,y,tx,ty;
   if(!event || !gdk_event_get_position(event,&x,&y)) return FALSE;
@@ -556,7 +560,7 @@ static void drawWindowSubtree(NSView *view,NSRect rect,BOOL root)
     /* Window input belongs to AppKit's event queue. Dispatching mouseDown
      * from a run-loop performer keeps that performer active throughout split
      * tracking, preventing the autodisplay performers from running until up. */
-    if (windowContent || island || dispatching) { [NSApp postEvent:event atStart:NO]; return; }
+    if ([self queuesEvents] || dispatching) { [NSApp postEvent:event atStart:NO]; return; }
     SEL method=type==NSMouseMoved?@selector(mouseMoved:):type==NSMouseEntered?@selector(mouseEntered:):type==NSMouseExited?@selector(mouseExited:)
       :type==NSLeftMouseDown?@selector(mouseDown:):type==NSLeftMouseUp?@selector(mouseUp:):type==NSLeftMouseDragged?@selector(mouseDragged:)
       :type==NSRightMouseDown?@selector(rightMouseDown:):type==NSRightMouseUp?@selector(rightMouseUp:):type==NSRightMouseDragged?@selector(rightMouseDragged:)
@@ -596,7 +600,7 @@ static NSUInteger modifierOfKey(guint keyval)
     NSEvent *event=[NSEvent keyEventWithType:NSFlagsChanged location:NSZeroPoint modifierFlags:flags
       timestamp:g_get_monotonic_time()/1e6 windowNumber:source.window.windowNumber context:nil
       characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code];
-    if(windowContent || island) { [NSApp postEvent:event atStart:NO]; return; }
+    if([self queuesEvents]) { [NSApp postEvent:event atStart:NO]; return; }
     NSArray *request=@[event,NSStringFromSelector(@selector(flagsChanged:))];
     [pendingEvents addObject:request];
     [[NSRunLoop mainRunLoop] performSelector:@selector(deliver:) target:self
@@ -634,12 +638,32 @@ static NSUInteger modifierOfKey(guint keyval)
   NSEvent *event=[NSEvent keyEventWithType:up?NSKeyUp:NSKeyDown location:NSZeroPoint modifierFlags:modifiers(state)
     timestamp:g_get_monotonic_time()/1e6 windowNumber:source.window.windowNumber context:nil
     characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
-  if(windowContent || island) { [NSApp postEvent:event atStart:NO]; return; }
+  if([self queuesEvents]) { [NSApp postEvent:event atStart:NO]; return; }
   NSArray *request=@[event,NSStringFromSelector(up?@selector(keyUp:):@selector(keyDown:))];
   [pendingEvents addObject:request];
   [[NSRunLoop mainRunLoop] performSelector:@selector(deliver:) target:self
     argument:request order:0
     modes:@[NSDefaultRunLoopMode,NSRunLoopCommonModes,NSModalPanelRunLoopMode,NSEventTrackingRunLoopMode]];
+}
+/* Window input goes through AppKit's event queue, which hit-tests it. The
+   views a native list's row shows are outside the window: an island there
+   gets its input as a custom view does, hit-tested here. */
+- (BOOL)queuesEvents { return windowContent || (island && source.window); }
+- (NSView *)targetForEvent:(NSEvent *)event
+{
+  if (!island) return source;
+  NSEventType type=[event type];
+  BOOL down=type==NSLeftMouseDown || type==NSRightMouseDown || type==NSOtherMouseDown;
+  BOOL pointer=down || type==NSLeftMouseUp || type==NSRightMouseUp || type==NSOtherMouseUp
+    || type==NSLeftMouseDragged || type==NSRightMouseDragged || type==NSOtherMouseDragged;
+  if (!pointer) return source;
+  if (!down && tracked) return tracked;
+  NSView *root=source;
+  while ([root superview]) root=[root superview];
+  NSView *hit=[root hitTest:[event locationInWindow]];
+  if (!hit || (hit!=source && ![hit isDescendantOf:source])) hit=source;
+  if (down) ASSIGN(tracked,hit);
+  return hit;
 }
 - (void)deliver:(NSArray *)request
 {
@@ -660,7 +684,10 @@ static NSUInteger modifierOfKey(guint keyval)
         && ([[NSApp keyWindow] performKeyEquivalent:event]
             || [[NSApp mainMenu] performKeyEquivalent:event]
             || [[NSApp servicesMenu] performKeyEquivalent:event])) return;
-    [source performSelector:NSSelectorFromString(request[1]) withObject:event];
+    NSView *target=[self targetForEvent:event];
+    [target performSelector:NSSelectorFromString(request[1]) withObject:event];
+    NSEventType type=[event type];
+    if (type==NSLeftMouseUp || type==NSRightMouseUp || type==NSOtherMouseUp) DESTROY(tracked);
   }
   @finally { GSSetNativeEventSource(previous); dispatching=NO; [self release]; }
 }
@@ -680,7 +707,7 @@ static NSUInteger modifierOfKey(guint keyval)
 {
   if(input) { g_signal_handlers_disconnect_by_data(input,self); gtk_im_context_focus_out(input); gtk_im_context_set_client_widget(input,NULL); g_object_unref(input); }
   if(texture) g_object_unref(texture);
-  [pendingEvents release]; [context release]; [bitmap release];
+  [pendingEvents release]; [context release]; [bitmap release]; [tracked release];
   if(!windowContent) [source release]; [super dealloc];
 }
 @end

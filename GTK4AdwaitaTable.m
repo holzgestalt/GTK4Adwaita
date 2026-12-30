@@ -836,6 +836,19 @@ static BOOL sceneContainsTable(NSView *view, NSTableView *table)
   [peer reloadData];
   return peer;
 }
+/* The views a row shows are the delegate's, outside the table: an action
+   from one of them, as TextMate's close buttons, finds its row here. */
+- (NSInteger)rowForView:(NSView *)view
+{
+  for (GTK4AdwaitaRow *row in [_rows allObjects]) {
+    NSView *shown = row->_bridge.view;
+    if (row->_bound && row->_item && shown && (view == shown || [view isDescendantOf:shown])) {
+      guint position = gtk_list_item_get_position(row->_item);
+      return position == GTK_INVALID_LIST_POSITION ? -1 : (NSInteger)position;
+    }
+  }
+  return -1;
+}
 - (NSView *)cellForRow:(NSInteger)row
 {
   NSTableColumn *column = [[_table tableColumns] objectAtIndex:0];
