@@ -520,7 +520,9 @@ static void drawWindowSubtree(NSView *view,NSRect rect,BOOL root)
       [transform scaleXBy:scale*backing yBy:(source.isFlipped?-1:1)*scale*backing];
       [transform translateXBy:-NSMinX(source.bounds) yBy:-(source.isFlipped?NSMinY(source.bounds):NSMaxY(source.bounds))]; [transform concat];
       NSRectClip(rect); NSRectFillUsingOperation(rect,NSCompositeClear);
-      if(windowContent || island) drawWindowSubtree(source,rect,YES); else GSDrawNativeView(source,rect);
+      // A view-based table that AppKit draws has its rows in subviews.
+      BOOL rows=[source isKindOfClass:[NSTableView class]] && [[source subviews] count];
+      if(windowContent || island || rows) drawWindowSubtree(source,rect,YES); else GSDrawNativeView(source,rect);
     } @finally {
       [context unlockFocusView:source needsFlush:NO];
       [NSGraphicsContext restoreGraphicsState]; [context flushGraphics]; [NSGraphicsContext setCurrentContext:previous];
