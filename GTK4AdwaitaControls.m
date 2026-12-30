@@ -315,9 +315,11 @@ static gboolean controlScroll(GtkEventControllerScroll *controller, double dx, d
     }
     BOOL scene=(view==window.contentView);
     BOOL custom=GTK4AdwaitaCanWrapView(view);
-    if (!buttonControl(view) && !scene && !custom) { [pending addObjectsFromArray:view.subviews]; continue; }
+    // A title bar accessory is laid out by GTK as a whole, as the content is.
+    BOOL accessory=[_host titlebarAccessoryArea] && view.superview==[_host titlebarAccessoryArea];
+    if (!buttonControl(view) && !scene && !custom && !accessory) { [pending addObjectsFromArray:view.subviews]; continue; }
     if (![GTK4AdwaitaView supportsView:view]) {
-      if(scene || custom) [pending addObjectsFromArray:view.subviews];
+      if(scene || custom || accessory) [pending addObjectsFromArray:view.subviews];
       // A split view which can't be shown natively as a whole (one with a
       // text editor in a pane) may still have panes which can.
       else if([view isKindOfClass:[NSSplitView class]] && ![wholeOnly containsObject:key(view)])
@@ -368,6 +370,16 @@ static gboolean controlScroll(GtkEventControllerScroll *controller, double dx, d
       [peer release];
     }
     [peer->bridge synchronize];
+    // The accessory is as tall as GTK's controls need: the content below
+    // moves down with it.
+    if (accessory) {
+      int natural=0;
+      gtk_widget_measure([peer->bridge widget],GTK_ORIENTATION_VERTICAL,
+        MAX(1,lround(NSWidth(view.frame)*factor)),NULL,&natural,NULL,NULL);
+      CGFloat height=ceil(natural/factor);
+      if (natural>0 && fabs(height-NSHeight(view.frame))>=1)
+        [view setFrameSize:NSMakeSize(NSWidth(view.frame),height)];
+    }
     if(peer->fillsWindow) GTK4AdwaitaClipSetBackground(peer->clip,NULL);
     else updateControlBackdrop(peer->clip,view);
     NSRect visible = NSIntersectionRect([view bounds], [view visibleRect]);

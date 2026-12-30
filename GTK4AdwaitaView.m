@@ -563,6 +563,14 @@ static BOOL nativeStackView(NSView *view);
 NSArray *GTK4AdwaitaChildrenForView(NSView *view)
 {
   if(nativeStackView(view)) return [(NSStackView *)view arrangedSubviews];
+  // While AppKit edits a field its field editor is a subview. The GTK entry
+  // edits the field instead.
+  NSText *editor=[view isKindOfClass:[NSTextField class]]?[(NSTextField *)view currentEditor]:nil;
+  if(editor) {
+    NSMutableArray *children=[NSMutableArray array];
+    for(NSView *child in view.subviews) if(child!=editor && ![editor isDescendantOf:child]) [children addObject:child];
+    return children;
+  }
   NSArray *linear=linearSubviews(view,NULL);
   if(linear) return linear;
   if([view isKindOfClass:[NSTabView class]]) {
