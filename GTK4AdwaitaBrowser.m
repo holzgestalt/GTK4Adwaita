@@ -25,6 +25,7 @@
   NSInteger synchronizing;
   guint64 frames;
   BOOL revealSelection;		// The selected rows still need scrolling to.
+  NSInteger interacting;	// A pointer or key event in a list is going on.
 }
 - (NSBrowser *)browser;
 - (void)synchronize;
@@ -111,14 +112,72 @@ static void rowSelected(GtkListBox *list, GtkListBoxRow *row, gpointer data)
   NSBrowser *browser = [peer browser];
   NSInteger column = columnOfList(peer, GTK_WIDGET(list));
   if (peer->synchronizing || !browser || !row || column < 0) return;
+  // A list also selects the row it gets the focus on, as when GTK moves
+  // the focus out of a column that goes: only the user's selection counts.
+  if (!peer->interacting) { [peer synchronize]; return; }
   NSMatrix *matrix = [browser matrixInColumn:column];
   NSInteger index = gtk_list_box_row_get_index(row);
   if (!matrix || index < 0 || index >= [matrix numberOfRows]) return;
+  // A list selects the row it gets the focus on, which may be the row the
+  // browser has selected already: that is no click.
+  if (index == [browser selectedRowInColumn:column] && column == [browser lastColumn] - ([[browser selectedCellInColumn:column] isLeaf] ? 0 : 1))
+    return;
   NSWindow *window = [browser window];
-  if ([browser acceptsFirstResponder] && [window firstResponder] != browser) [window makeFirstResponder:browser];
+  GtkRoot *gtkRoot = gtk_widget_get_root(GTK_WIDGET(list));
+  GtkWidget *focus = gtkRoot ? gtk_root_get_focus(gtkRoot) : NULL;
+  BOOL focused = focus && gtk_widget_is_ancestor(focus, peer->root);
+  // Making the browser first responder moves the GTK focus into it, which
+  // selects a row: only when the focus is elsewhere.
+  if (!focused && [browser acceptsFirstResponder] && [window firstResponder] != browser) {
+    peer->synchronizing++;
+    [window makeFirstResponder:browser];
+    peer->synchronizing--;
+  }
   [matrix selectCellAtRow:index column:0];
   [browser doClick:matrix];
   [peer synchronize];
+}
+
+static gboolean endInteraction(gpointer data)
+{
+  GTK4AdwaitaBrowserPeer *peer = data;
+  peer->interacting = 0;
+  [peer release];
+  return G_SOURCE_REMOVE;
+}
+
+/* The selection a list makes while the user presses a button or a key in
+   it is the user's. */
+static void beginInteraction(GTK4AdwaitaBrowserPeer *peer)
+{
+  peer->interacting = 1;
+}
+
+static void finishInteraction(GTK4AdwaitaBrowserPeer *peer)
+{
+  g_idle_add(endInteraction, [peer retain]);
+}
+
+static void selectionPressed(GtkGestureClick *gesture, int presses, double x, double y, gpointer data)
+{
+  beginInteraction(data);
+}
+
+static void selectionReleased(GtkGestureClick *gesture, int presses, double x, double y, gpointer data)
+{
+  finishInteraction(data);
+}
+
+static void selectionCancelled(GtkGesture *gesture, GdkEventSequence *sequence, gpointer data)
+{
+  finishInteraction(data);
+}
+
+static gboolean selectionKeyPressed(GtkEventControllerKey *controller, guint key, guint code, GdkModifierType state, gpointer data)
+{
+  beginInteraction(data);
+  finishInteraction(data);
+  return FALSE;
 }
 
 static void listPressed(GtkGestureClick *gesture, int presses, double x, double y, gpointer data)
@@ -195,6 +254,17 @@ static void releasePeer(gpointer data)
   GtkEventController *keys = gtk_event_controller_key_new();
   g_signal_connect(keys, "key-pressed", G_CALLBACK(listKeyPressed), self);
   gtk_widget_add_controller(list, keys);
+  // Before the list's own handling, which selects rows.
+  GtkGesture *selecting = gtk_gesture_click_new();
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(selecting), GTK_PHASE_CAPTURE);
+  g_signal_connect(selecting, "pressed", G_CALLBACK(selectionPressed), self);
+  g_signal_connect(selecting, "released", G_CALLBACK(selectionReleased), self);
+  g_signal_connect(selecting, "cancel", G_CALLBACK(selectionCancelled), self);
+  gtk_widget_add_controller(list, GTK_EVENT_CONTROLLER(selecting));
+  GtkEventController *selectingKeys = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(selectingKeys, GTK_PHASE_CAPTURE);
+  g_signal_connect(selectingKeys, "key-pressed", G_CALLBACK(selectionKeyPressed), self);
+  gtk_widget_add_controller(list, selectingKeys);
 
   GtkWidget *scroller = gtk_scrolled_window_new();
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);

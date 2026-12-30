@@ -81,6 +81,24 @@ static BOOL hasArrow(GtkListBoxRow *row)
   return NO;
 }
 
+/* What a click on a row does: the list's gestures see the press before
+   the list selects the row, and the release after. */
+static void click(GtkListBox *list, GtkListBoxRow *row)
+{
+  GListModel *controllers=gtk_widget_observe_controllers(GTK_WIDGET(list));
+  NSMutableArray *gestures=[NSMutableArray array];
+  for (guint i=0;i<g_list_model_get_n_items(controllers);i++) {
+    GtkEventController *controller=g_list_model_get_item(controllers,i);
+    if (GTK_IS_GESTURE_CLICK(controller) && gtk_event_controller_get_propagation_phase(controller)==GTK_PHASE_CAPTURE)
+      [gestures addObject:[NSValue valueWithPointer:controller]];
+    g_object_unref(controller);
+  }
+  g_object_unref(controllers);
+  for (NSValue *each in gestures) g_signal_emit_by_name([each pointerValue],"pressed",1,10.0,10.0);
+  gtk_list_box_select_row(list,row);
+  for (NSValue *each in gestures) g_signal_emit_by_name([each pointerValue],"released",1,10.0,10.0);
+}
+
 int main(int argc, char **argv)
 {
   NSAutoreleasePool *pool=[NSAutoreleasePool new];
@@ -110,10 +128,15 @@ int main(int argc, char **argv)
   CHECK(css && !gtk_list_box_get_row_at_index(first,3), @"the list has a row for each cell");
   CHECK(!strcmp(gtk_label_get_text(GTK_LABEL(rowLabel(css))),"CSS"), @"a row shows its cell's title");
   CHECK(hasArrow(css), @"a branch has an arrow");
+  CHECK(gtk_widget_is_sensitive(GTK_WIDGET(css)), @"the rows take clicks without a selection");
   CHECK(gtk_widget_has_css_class(rowLabel(apache),"dim-label") && !gtk_widget_has_css_class(rowLabel(css),"dim-label"),
     @"a title in a tertiary colour is dimmed");
 
-  gtk_list_box_select_row(first, css); pump(.5);
+  gtk_list_box_select_row(first, gtk_list_box_get_row_at_index(first,1)); pump(.5);
+  CHECK([browser selectedRowInColumn:0]==-1 && bundles->actions==0,
+    @"a row the list selects itself, as on getting the focus, is no click");
+  CHECK(!gtk_list_box_get_selected_row(first), @"and the list shows the browser's selection again");
+  click(first, css); pump(.5);
   CHECK([browser selectedRowInColumn:0]==2, @"selecting a row selects the browser's cell");
   CHECK(bundles->actions==1, @"and sends the browser's action");
   found=lists(toplevel);
