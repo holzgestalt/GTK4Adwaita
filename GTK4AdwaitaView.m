@@ -8,6 +8,7 @@
 #import "GTK4AdwaitaAutoLayout.h"
 #import <GNUstepGUI/GSTabBar.h>
 #import <GNUstepGUI/GSWindowDecorationView.h>
+#import <QuartzCore/CALayer.h>
 #include <adwaita.h>
 #include <objc/runtime.h>
 #import "GTK4AdwaitaGuard.h"
@@ -716,9 +717,19 @@ static NSArray *gridStructure(NSGridView *grid)
   return items;
 }
 static void releaseSizeGroups(gpointer data) { g_slist_free_full(data,g_object_unref); }
+// A layer-backed view whose layers show something draws, even when the view
+// itself draws nothing: a highlight made of a shape layer, say.
+static BOOL layersDraw(NSView *view)
+{
+  if (![view wantsLayer]) return NO;
+  CALayer *layer=[view layer];
+  return [[layer sublayers] count] || [layer contents] || [layer backgroundColor]
+    || ([layer borderColor] && [layer borderWidth]>0);
+}
 static BOOL containerView(NSView *view)
 {
   if ([view respondsToSelector:@selector(gtk4NativeWidget)]) return NO;
+  if (layersDraw(view)) return NO;
   if (plainStackView(view)) return YES;
   if (compatibilityView(view,@"GSWhiteView")) return YES;
   // AppKit's visual effect view draws nothing itself; GTK styles its material.
