@@ -240,13 +240,15 @@ static void dragUpdate(GtkGestureDrag *gesture,double x,double y,gpointer data)
 /* Whether the view that gets a drawing's keys takes Tab: as in AppKit, a
    view that takes text gets Tab and Shift-Tab, so a tab is typed in a text
    view; in other views GTK moves the focus with them. A field editor ends
-   its editing with them, which is GTK's to do for a native field. */
+   its editing with them, which is GTK's to do for a native field. A view
+   takes text when it has an input context, which AppKit gives a text input
+   client: one that implements the protocol's methods, too, as clang leaves
+   out the protocols a class adopts in a class extension. */
 static BOOL takesTabs(GTK4CustomDrawing *drawing)
 {
   id target=drawing->windowContent || drawing->island ? drawing->source.window.firstResponder : drawing->source;
   if([target isKindOfClass:[NSText class]]) return ![(NSText *)target isFieldEditor];
-  return [target conformsToProtocol:@protocol(NSTextInputClient)]
-    || [target conformsToProtocol:@protocol(NSTextInput)];
+  return [target respondsToSelector:@selector(inputContext)] && [target inputContext]!=nil;
 }
 static gboolean keyPressed(GtkEventControllerKey *controller,guint key,guint code,GdkModifierType state,gpointer data)
 {

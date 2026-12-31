@@ -10,13 +10,17 @@
 
 #define CHECK(value, message) NSCAssert((value), (message))
 
-@interface KeyView : NSView <NSTextInputClient>
+/* As TextMate's text view, it adopts NSTextInputClient in a class
+   extension, which clang leaves out for the GNUstep runtime. */
+@interface KeyView : NSView
 {
 @public
   NSMutableArray *commands;
   NSMutableString *typed;
   NSUInteger keyDowns, flagChanges, lastFlags, currentMismatches;
 }
+@end
+@interface KeyView () <NSTextInputClient>
 @end
 @implementation KeyView
 - (id)initWithFrame:(NSRect)frame
