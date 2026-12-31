@@ -131,6 +131,17 @@ int main(int argc, char **argv)
   [text->commands removeAllObjects];
 
   // Keys GDK has no character for type AppKit's function keys.
+  [text->commands removeAllObjects];
+  press(widget, GDK_KEY_Tab);
+  pump(.2);
+  CHECK([text->commands isEqual:@[@"insertTab:"]] && [window firstResponder]==text,
+    @"Tab in a view that takes text is AppKit's: it inserts a tab");
+  [text->commands removeAllObjects];
+  pressWith(widget, GDK_KEY_ISO_Left_Tab, GDK_SHIFT_MASK);
+  pump(.2);
+  CHECK([text->commands isEqual:@[@"insertBacktab:"]] && [window firstResponder]==text,
+    @"Shift-Tab inserts a back tab");
+  [text->commands removeAllObjects];
   press(widget, GDK_KEY_Home);
   press(widget, GDK_KEY_Page_Down);
   printf("Home, Page Down: %s\n", [[text->commands description] UTF8String]);

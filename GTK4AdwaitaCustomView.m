@@ -237,6 +237,17 @@ static void dragUpdate(GtkGestureDrag *gesture,double x,double y,gpointer data)
   if (drawing->button) [drawing mouse:pointerType(drawing->button,NO,YES)
     x:drawing->startX+x y:drawing->startY+y controller:GTK_EVENT_CONTROLLER(gesture)];
 }
+/* Whether the view that gets a drawing's keys takes Tab: as in AppKit, a
+   view that takes text gets Tab and Shift-Tab, so a tab is typed in a text
+   view; in other views GTK moves the focus with them. A field editor ends
+   its editing with them, which is GTK's to do for a native field. */
+static BOOL takesTabs(GTK4CustomDrawing *drawing)
+{
+  id target=drawing->windowContent || drawing->island ? drawing->source.window.firstResponder : drawing->source;
+  if([target isKindOfClass:[NSText class]]) return ![(NSText *)target isFieldEditor];
+  return [target conformsToProtocol:@protocol(NSTextInputClient)]
+    || [target conformsToProtocol:@protocol(NSTextInput)];
+}
 static gboolean keyPressed(GtkEventControllerKey *controller,guint key,guint code,GdkModifierType state,gpointer data)
 {
   GTK4CustomDrawing *drawing=data;
@@ -245,7 +256,7 @@ static gboolean keyPressed(GtkEventControllerKey *controller,guint key,guint cod
   // A custom drawing container must not consume native radio/entry navigation.
   if(!root || gtk_root_get_focus(root)!=drawing->widget) return FALSE;
   GdkEvent *event=gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
-  if (key==GDK_KEY_Tab || key==GDK_KEY_ISO_Left_Tab) return FALSE;
+  if ((key==GDK_KEY_Tab || key==GDK_KEY_ISO_Left_Tab) && !takesTabs(drawing)) return FALSE;
   if (drawing->input && event && gtk_im_context_filter_keypress(drawing->input,event)) return TRUE;
   [drawing key:key code:code state:state up:NO]; return TRUE;
 }
@@ -626,6 +637,8 @@ static NSUInteger modifierOfKey(guint keyval)
     case GDK_KEY_Insert: case GDK_KEY_KP_Insert: ch=NSInsertFunctionKey; break;
     case GDK_KEY_Help: ch=NSHelpFunctionKey; break;
     case GDK_KEY_Escape: ch=0x1b; break;
+    // Shift-Tab types a back tab, from which AppKit binds insertBacktab:.
+    case GDK_KEY_ISO_Left_Tab: ch=NSBackTabCharacter; break;
     default:
       if(keyval>=GDK_KEY_F1 && keyval<=GDK_KEY_F35) ch=NSF1FunctionKey+(keyval-GDK_KEY_F1);
       break;
