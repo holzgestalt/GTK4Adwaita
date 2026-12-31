@@ -67,3 +67,14 @@ GtkWidget *GTK4AdwaitaWindowContent(GtkWindow *host);
  * its in-window menu, or removes it when menu is nil. */
 - (void)setNativeMainMenu:(NSMenu *)menu;
 @end
+
+// A borderless window: shown in a popover of its parent's GTK window while
+// it is the child window of one.
+@interface GTK4AdwaitaChildWindowView : GSBackendWindowDecorationView
+{
+  GtkWidget *_popover;
+  GtkWidget *_content;
+  GtkWidget *_parentHost;
+  int _number;
+}
+@end

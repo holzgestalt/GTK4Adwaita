@@ -344,7 +344,7 @@ static gboolean keyEquivalentKey(GtkEventControllerKey *controller, guint keyval
 + (id)newWindowDecorationViewWithFrame:(NSRect)frame window:(NSWindow *)window
 {
   if (!hostedStyle([window styleMask]))
-    return (id)[[GSBackendWindowDecorationView alloc] initWithFrame:frame window:window];
+    return (id)[[GTK4AdwaitaChildWindowView alloc] initWithFrame:frame window:window];
   return [[self alloc] initWithFrame:frame window:window];
 }
 - (id)initWithFrame:(NSRect)frame window:(NSWindow *)owner
@@ -921,7 +921,8 @@ static gboolean keyEquivalentKey(GtkEventControllerKey *controller, guint keyval
   // conversion. The compositor decides where the visible GTK surface goes.
   GSDisplayServer *server = GSServerForWindow(window);
   [server placewindow:frame :_windowNumber];
-  if (!NSEqualPoints(old.origin, frame.origin) && NSEqualSizes(old.size, frame.size)) {
+  // A backend that reports the move has updated the frame already.
+  if (!NSEqualPoints([window frame].origin, frame.origin) && NSEqualSizes(old.size, frame.size)) {
     NSEvent *event = [NSEvent otherEventWithType:NSAppKitDefined location:frame.origin
       modifierFlags:0 timestamp:0 windowNumber:_windowNumber context:nil
       subtype:GSAppKitWindowMoved data1:frame.origin.x data2:frame.origin.y];
@@ -1189,6 +1190,15 @@ static void collectLayout(NSView *view, NSMutableArray *out, int depth)
 - (void)dealloc
 {
   GTK4AdwaitaWindowContentDetach(_appKitContent);
+  // A child window's popover belongs to this host while it shows.
+  if (_host) {
+    GtkWidget *child = gtk_widget_get_first_child(_host);
+    while (child) {
+      GtkWidget *next = gtk_widget_get_next_sibling(child);
+      if (GTK_IS_POPOVER(child)) gtk_widget_unparent(child);
+      child = next;
+    }
+  }
   for (GTK4AdwaitaTable *peer in [_nativeTables allObjects]) [peer invalidate];
   [_nativeTables release]; [_nativeRegions release];
   [_nativeControls release];
@@ -1202,6 +1212,170 @@ static void collectLayout(NSView *view, NSMutableArray *out, int depth)
     gtk_window_destroy(GTK_WINDOW(_host));
     g_object_unref(_host);
   }
+  [super dealloc];
+}
+@end
+
+/* A borderless window, such as a completion list, a tooltip or a combo
+   box's list, is often a child window that AppKit places in screen
+   coordinates next to something in its parent. Wayland doesn't let a
+   window choose where it goes, and a window of its own takes the key state
+   from its parent. While its parent is a GTK window, it shows in a popover
+   of that window instead: GTK places that relative to the parent, and
+   without autohide it takes neither the keyboard nor the parent's key
+   state. Other borderless windows stay the backend's. */
+@implementation GTK4AdwaitaChildWindowView
+static void styleChildPopovers(GdkDisplay *display)
+{
+  static GdkDisplay *styled;
+  if (!display || display == styled) return;
+  GtkCssProvider *provider = gtk_css_provider_new();
+  gtk_css_provider_load_from_string(provider,
+    "popover.gnustep-child-window > contents { padding: 0; border: none; min-width: 0; min-height: 0; }"
+    "popover.gnustep-child-window.transparent, popover.gnustep-child-window.transparent > contents {"
+    " background: none; box-shadow: none; border: none; border-radius: 0; margin: 0; }");
+  gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(provider),
+    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+  g_object_unref(provider);
+  styled = display;
+}
+static GTK4AdwaitaWindowDecorationView *hostedDecoration(NSWindow *window)
+{
+  id decoration = [[window contentView] superview];
+  if (![decoration isKindOfClass:[GTK4AdwaitaWindowDecorationView class]]) return nil;
+  GTK4AdwaitaWindowDecorationView *hosted = decoration;
+  if (!hosted->_host || !hosted->_appKitContent || !gtk_widget_get_mapped(hosted->_host)) return nil;
+  return hosted;
+}
+- (CGFloat)scaleIn:(GTK4AdwaitaWindowDecorationView *)parent
+{
+  return [window userSpaceScaleFactor] / MAX(1, gtk_widget_get_scale_factor(parent->_host));
+}
+- (BOOL)showsPopover { return _popover && gtk_widget_get_visible(_popover); }
+- (void)removePopover
+{
+  if (!_popover) return;
+  GTK4AdwaitaWindowContentDetach(_content);
+  if (gtk_widget_get_parent(_popover)) gtk_widget_unparent(_popover);
+  g_object_unref(_popover);
+  _popover = _content = NULL;
+  _parentHost = NULL;
+}
+// A window that ignores the mouse lets clicks through to what is below.
+// GTK sets a popover's input region when it lays it out: set it after.
+- (void)updateInputRegion
+{
+  GdkSurface *surface = _popover ? gtk_native_get_surface(GTK_NATIVE(_popover)) : NULL;
+  if (!surface || ![window ignoresMouseEvents]) return;
+  cairo_region_t *none = cairo_region_create();
+  gdk_surface_set_input_region(surface, none);
+  cairo_region_destroy(none);
+}
+// The window's frame relative to its parent's, in the parent's GTK window.
+- (void)placeIn:(GTK4AdwaitaWindowDecorationView *)parent frame:(NSRect)frame
+{
+  NSWindow *parentWindow = [parent window];
+  NSRect parentFrame = [parentWindow frame];
+  CGFloat factor = [self scaleIn:parent];
+  graphene_point_t local = GRAPHENE_POINT_INIT((NSMinX(frame) - NSMinX(parentFrame)) * factor,
+    (NSMaxY(parentFrame) - NSMaxY(frame)) * factor), point;
+  if (!gtk_widget_compute_point(parent->_appKitContent, _parentHost, &local, &point)) point = local;
+  int width = MAX(1, lround(NSWidth(frame) * factor)), height = MAX(1, lround(NSHeight(frame) * factor));
+  gtk_widget_set_size_request(_content, width, height);
+  // Below a line along its top edge, as wide as it: the popover's top left
+  // corner is the window's.
+  GdkRectangle anchor = { lround(point.x), lround(point.y) - 1, width, 1 };
+  gtk_popover_set_pointing_to(GTK_POPOVER(_popover), &anchor);
+  // Its parent window doesn't present it when it allocates: GTK lays out a
+  // shown popover again when it is presented.
+  if (gtk_widget_get_visible(_popover)) {
+    gtk_popover_present(GTK_POPOVER(_popover));
+    [self updateInputRegion];
+  }
+}
+- (void)showIn:(GTK4AdwaitaWindowDecorationView *)parent
+{
+  // An opaque window looks like a GTK popover; one that draws its own
+  // shape shows only what it draws. GTK keeps a popover's shadow size from
+  // when it first shows, so a change takes a new popover.
+  BOOL transparent = ![window isOpaque] || [[window backgroundColor] alphaComponent] < 1;
+  if (_popover && (_parentHost != parent->_host
+      || transparent != gtk_widget_has_css_class(_popover, "transparent")))
+    [self removePopover];
+  if (!_popover) {
+    _parentHost = parent->_host;
+    styleChildPopovers(gtk_widget_get_display(_parentHost));
+    _popover = gtk_popover_new();
+    g_object_ref_sink(_popover);
+    gtk_widget_add_css_class(_popover, "gnustep-child-window");
+    if (transparent) gtk_widget_add_css_class(_popover, "transparent");
+    gtk_popover_set_has_arrow(GTK_POPOVER(_popover), FALSE);
+    gtk_popover_set_autohide(GTK_POPOVER(_popover), FALSE);
+    gtk_popover_set_position(GTK_POPOVER(_popover), GTK_POS_BOTTOM);
+    gtk_widget_set_focusable(_popover, FALSE);
+    _content = GTK4AdwaitaWindowContentNew(self, [self scaleIn:parent]);
+    gtk_widget_set_focusable(_content, FALSE);
+    gtk_popover_set_child(GTK_POPOVER(_popover), _content);
+    gtk_widget_set_parent(_popover, _parentHost);
+  }
+  [self placeIn:parent frame:[window frame]];
+  GTK4AdwaitaCustomViewInvalidate(_content, self.bounds);
+  if (!gtk_widget_get_visible(_popover)) gtk_popover_popup(GTK_POPOVER(_popover));
+  [self updateInputRegion];
+}
+- (BOOL)orderNativeWindow:(NSInteger)place relativeTo:(NSInteger)other
+{
+  if (place == NSWindowOut) {
+    BOOL shown = [self showsPopover];
+    if (shown) gtk_popover_popdown(GTK_POPOVER(_popover));
+    // A window that is no child anymore leaves its former parent.
+    if (![window parentWindow]) [self removePopover];
+    return shown;
+  }
+  GTK4AdwaitaWindowDecorationView *parent = hostedDecoration([window parentWindow]);
+  if (!parent) {
+    if ([self showsPopover]) gtk_popover_popdown(GTK_POPOVER(_popover));
+    return NO;
+  }
+  [self showIn:parent];
+  return YES;
+}
+- (BOOL)placeNativeWindow:(NSRect)frame
+{
+  GTK4AdwaitaWindowDecorationView *parent = [self showsPopover] ? hostedDecoration([window parentWindow]) : nil;
+  if (!parent || parent->_host != _parentHost) return NO;
+  NSRect old = [window frame];
+  [GSServerForWindow(window) placewindow:frame :_number];
+  [self placeIn:parent frame:frame];
+  if (!NSEqualPoints([window frame].origin, frame.origin) && NSEqualSizes(old.size, frame.size)) {
+    NSEvent *event = [NSEvent otherEventWithType:NSAppKitDefined location:frame.origin
+      modifierFlags:0 timestamp:0 windowNumber:_number context:nil
+      subtype:GSAppKitWindowMoved data1:frame.origin.x data2:frame.origin.y];
+    [window sendEvent:event];
+  }
+  return YES;
+}
+// A child window doesn't take the keyboard from its parent.
+- (BOOL)focusNativeWindow { return [self showsPopover]; }
+- (void)setWindowNumber:(int)number
+{
+  if (!number) [self removePopover];
+  _number = number;
+  [super setWindowNumber:number];
+}
+- (void)display
+{
+  [super display];
+  if ([self showsPopover]) GTK4AdwaitaCustomViewInvalidate(_content, self.bounds);
+}
+- (void)displayIfNeeded
+{
+  [super displayIfNeeded];
+  if ([self showsPopover]) GTK4AdwaitaCustomViewInvalidate(_content, self.bounds);
+}
+- (void)dealloc
+{
+  [self removePopover];
   [super dealloc];
 }
 @end
